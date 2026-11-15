@@ -54,15 +54,15 @@ DeepSeek Harness: `dsh plugin --profile web add @roarpeng/graphflow` (or `npx @r
 
 | 文件 | 管什么 | 最后更新 |
 |---|---|---|
-| `.workbuddy-ai/memory/MEMORY.md` | 指标口径、前端约定、验证与高频坑、治理与安全加固（最常查） | 2026-10-23 |
-| `.workbuddy-ai/memory/PROJECT-NOTES.md` | 数据源、BI 采集链路、断档诊断、告警与补数手法、治理批次补记 | 2026-10-16 |
-| `.workbuddy-ai/memory/YYYY-MM-DD.md` | 当日工作流水（2026-09-22 ~ 2026-10-08，**非每日连续**：有 09-24 / 10-01 / 10-02 / 10-03 / 10-08 等断档） | 逐日 |
+| `.workbuddy-ai/memory/MEMORY.md` | 指标口径、前端约定、验证与高频坑、治理与安全加固（最常查） | 2026-10-28 |
+| `.workbuddy-ai/memory/PROJECT-NOTES.md` | 数据源、BI 采集链路、断档诊断、告警与补数手法、治理批次补记 | 2026-11-12 |
+| `.workbuddy-ai/memory/YYYY-MM-DD.md` | 当日工作流水（2026-09-22 ~ 2026-11-12，**非每日连续**：有 09-24 / 10-01 / 10-02 / 10-03 / 10-08 等断档） | 逐日 |
 | `.workbuddy/memory/2026-09-2{0,1}.md` | 更早的日流水（09-20、09-21） | — |
 | `DATABASE_ARCHITECTURE.md` | 数据库分层、表关系、迁移策略（301 行） | — |
 | `DESIGN_SYSTEM.md` | 设计系统契约、token、组件目录（1416 行） | — |
-| `docs/` | 方案、评审、运行手册、字段字典（62 份） | — |
+| `docs/` | 方案、评审、运行手册、字段字典（73 个文件，其中 33 份 Markdown） | — |
 
-**记忆库与代码的同步状态**：`MEMORY.md` / `PROJECT-NOTES.md` 已于 2026-10-16 补齐至 2026-10-13 的提交区间（`PROJECT-NOTES.md` 第 12 节）。工作区仍有约 94 个未提交改动，其中 `tests/test_cache_invalidation.py` 是未跟踪的新测试文件。**读记忆后仍要核对代码与 `git log`。**
+**记忆库与代码的同步状态**：`MEMORY.md` / `PROJECT-NOTES.md` 已分别更新到 2026-10-28 / 2026-11-12。2026-11-15 已完成 180 文件的运行快照提交（`362ad3c`），`tests/test_cache_invalidation.py` 等 27 个本机测试已入库。当前工作区仍有并发功能改动（万相台维度等）与本机私有资产未提交，具体以 `git status` 和 `docs/REPO_HYGIENE_PLAN_20261115.md` 为准。**读记忆后仍要核对代码与 `git log`。**
 
 ## 2. 存量保护
 
@@ -98,18 +98,29 @@ YYYY-MM-DD | 操作人 | 修改板块 | 修改详情 | 变更原因 | 生效范�
 
 ## 6. 提交前验证
 
-权威清单是 `.github/workflows/quality-gate.yml`（本机跑法与 CI 有差异，见下）。CI 矩阵：`windows-latest` + `macos-14`，Python **3.14**、Node **24**。**本机 Python 是 3.11.15** —— 本地通过不等于 CI 通过。
+权威清单是 `.github/workflows/quality-gate.yml`（本机跑法与 CI 有差异，见下）。CI 矩阵：`windows-latest` + `macos-14`，Python **3.14**、Node **24**。
+
+**本机注意**：裸 `python` 命令不可用（Windows 只留了 Microsoft Store 别名，调用会失败）。
+一律用仓库自带的 venv：`.venv/Scripts/python.exe`（实测 3.14.4，与 CI 的 3.14 同大版本）。
+下文 `python` 均指该 venv 解释器。仍需注意「本地通过不等于 CI 通过」——操作系统与
+依赖解析细节仍可能不同。
 
 ### 6.1 后端与契约测试
 
+**用 pytest，不要用 `unittest discover`。** CI 走的是 `scripts/quality_gates.json` 里的
+pytest（见下），两者收集范围不同：unittest discover 只能收集 `unittest.TestCase`
+子类，纯 pytest 风格文件里的用例会被静默跳过，造成「本地绿、CI 红」。
+2026-10-29 之前这里写的 `unittest discover` 命令曾因测试路径污染产出 641 个假失败。
+
 ```powershell
-# CI 带 -W error::ResourceWarning（资源未关闭直接判失败），本地建议同样加上
-python -W error::ResourceWarning -m unittest discover -s tests -v
-# 4 个纯 pytest 风格文件（无 unittest.TestCase 子类），unittest discover 收集到 0 个用例，
-# 必须补跑一次 pytest。注意 test_ui_system_contract.py 内含浏览器门禁用例，
-# 未起服务时会以 "无法连接 Chrome DevTools Protocol" 失败，属预期。
-python -m pytest tests/test_ui_system_contract.py tests/test_overview_kpi_ui.py `
-  tests/test_settings_scan_ui.py tests/test_update_notifications_ui.py -q
+# 与 CI 的 pytest 门禁等价（-p 插件与 -o addopts= 都照抄 quality_gates.json）
+python -W error::ResourceWarning -m pytest tests -q -p scripts.gate_pytest_plugin `
+  -W error::pytest.PytestUnraisableExceptionWarning `
+  -W error::pytest.PytestUnhandledThreadExceptionWarning -o addopts=
+# 更省事：直接跑 CI 用的同一个清单（含 pytest + 前端门禁 + 静态门禁）
+python scripts/run_quality_gates.py --tier fast
+# 干净 clone 验证：确认 HEAD 不依赖未提交文件（约 15-20 秒）
+python scripts/verify_clean_clone.py --ref HEAD --level static
 node scripts/validate_ui_demos.cjs
 # 逐个语法检查前端 JS（CI 用 find|xargs，Windows 下等价写法）
 Get-ChildItem frontend\ui_demo\assets -Recurse -Filter *.js | ForEach-Object { node --check $_.FullName }
@@ -117,6 +128,11 @@ npm test --prefix desktop
 npm run build --prefix desktop
 python scripts/production_preflight.py
 ```
+
+`tests/conftest.py` 会在会话开始时清掉部署私有的环境变量
+（`TMALL_CATEGORY_LABEL`、`TMALL_LEGACY_SHOP_ID` 等，清单与
+`scripts/run_quality_gates.py` 一致），所以本机 setx 过的真实经营值不会再污染
+测试夹具。需要特定环境的用例请用 `patch.dict`/`monkeypatch.setenv` 显式声明。
 
 ### 6.2 静态设计系统门禁（全部 `--strict`，任一失败即阻断）
 
