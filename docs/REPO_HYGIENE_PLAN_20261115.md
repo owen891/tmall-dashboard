@@ -222,17 +222,23 @@ git reset HEAD~1          # 撤销提交并取消暂存，工作区不变
 | `957023f` | `fix(tests)`：5 个 collector 契约模块在无 `collectors/` 时 `pytest.importorskip` |
 | `8c240aa` | `fix(tests)`：4 个 collector-only 测试组加 skip；core-tracking 跳过前清理临时库 |
 | `c20d085` | `test(gates)`：9 条前缀 allowlist + `private_collectors_missing` 条件 |
+| `e668b33` / `532797e` | `.gitignore`：门禁夹具、standalone、私有评审文档 |
+| `3129112` | AGENTS 记忆索引与 clean-clone 检查 |
+| `8cd5b5a` | config/runbook 评审后提交 |
 
-**最终验证（HEAD `c20d085`，干净 clone）**
+**验证对象（代码提交 `8cd5b5a`，干净 clone）**
 
-- `--level static`：PASS（18s）
-- `--level fast --install-deps`：PASS（336.9s）
-- pytest：**1462 passed / 40 skipped / 1 deselected / 247 subtests**（326.1s）
+- `--level static --allow-worktree-drift`：PASS
+- `--level fast --install-deps`：`quality_gates_fast` PASS（310.2s）；整体 exit 1 仅因并发工作区还有 4 个未入库导入
+- pytest：**1462 passed / 40 skipped / 1 deselected / 247 subtests**（298.7s）
 - 40 个 skip 全部走 `EXISTING_PLATFORM_EXTERNAL_NOT_VERIFIED`，没有 `GATE_SKIP_FORBIDDEN`
-- 报告：`reports/clean-clone-20261115-final3-fast/`
+- 报告：`reports/clean-clone-20261115-final7-fast/`
 
-**提交后未处理的项**
+**提交后处理结果（2026-11-15 14:00–15:20）**
 
-- 3 个 `E_REVIEW`：`AGENTS.md`、`config.yaml`、`docs/PRODUCTION_RUNBOOK.md`
-- 验证期间（12:47–12:53）另有 11 个文件被并发修改（万相台维度相关）和 4 个新文件产生，**不属于本次快照**，未提交
-- 243 个未跟踪私有/生成物仍留在本机
+- 3 个 `E_REVIEW` 已处理：`AGENTS.md`、`config.yaml`、`docs/PRODUCTION_RUNBOOK.md` 已提交（`3129112` / `8cd5b5a`）
+- 2 个私有评审/业务文档已加入 `.gitignore`，保留本机：`PROJECT_REMEDIATION_REPORT_20261011.md`、`BI_BENCHMARK_LEARNINGS_20261023.md`
+- 生成物、门禁日志、`standalone/` 已加入 `.gitignore`，未跟踪项从 247 降到 8
+- 剩余 8 个未跟踪文件和 16 个修改文件属于并发万相台维度功能，仍由另一会话编辑，**本快照未提交**
+- `collectors/` submodule 化仍待决策
+

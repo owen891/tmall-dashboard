@@ -235,3 +235,7 @@ pelican-*.html
 /scripts/verify_market_fixes.js
 /standalone/
 
+
+# 私有安全/业务评审文档（保留本机，公开仓库不携带）
+/docs/PROJECT_REMEDIATION_REPORT_20261011.md
+/docs/BI_BENCHMARK_LEARNINGS_20261023.md
