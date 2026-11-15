@@ -12,9 +12,15 @@ COLLECTORS_DIR = os.path.join(PROJECT_ROOT, 'collectors')
 if os.path.isdir(COLLECTORS_DIR) and COLLECTORS_DIR not in sys.path:
     sys.path.insert(0, COLLECTORS_DIR)
 
+COLLECTORS_AVAILABLE = os.path.isfile(
+    os.path.join(COLLECTORS_DIR, 'collect_sycm_item_flow_v6.py')
+)
+
 
 class CoreTrackingApiTests(unittest.TestCase):
     def setUp(self):
+        if not COLLECTORS_AVAILABLE:
+            self.skipTest('private collectors repo is not installed')
         self.temp = tempfile.TemporaryDirectory(prefix='tmall-dashboard-core-tracking-tests-')
         from app import create_app
         self.path = os.path.join(self.temp.name, 'dashboard.db')
@@ -30,6 +36,7 @@ class CoreTrackingApiTests(unittest.TestCase):
         try:
             from collectors.collect_sycm_item_flow_v6 import save_to_db as ensure_flow_schema
         except ImportError:
+            self.temp.cleanup()
             self.skipTest('private collectors repo is not installed')
         with get_db(self.path) as conn:
             # 流量来源表由采集器自建（不在 db_migrations 里），测试库需要先建出来。

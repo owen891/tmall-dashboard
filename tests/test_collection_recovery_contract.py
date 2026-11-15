@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+COLLECTORS_AVAILABLE = (ROOT / 'collectors' / 'cdp_endpoint.py').is_file()
 
 
 class RecoveryPolicyTests(unittest.TestCase):
@@ -662,6 +663,7 @@ class ApiRuntimeTests(unittest.TestCase):
                 run.assert_not_called()
 
 
+@unittest.skipUnless(COLLECTORS_AVAILABLE, 'private collectors repo is not installed')
 class BrowserConfigurationTests(unittest.TestCase):
     def test_captcha_never_kills_or_restarts_browser_even_legacy_login(self):
         import scripts.auto_login_bi as bi

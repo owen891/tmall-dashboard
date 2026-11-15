@@ -141,6 +141,7 @@ class RunnerScriptTests(unittest.TestCase):
                          "run_daily_collect.ps1 丢了 UTF-8 BOM，中文会按 ANSI 解析")
 
 
+@unittest.skipUnless(COLLECTORS_DIR.is_dir(), 'private collector snapshot is not installed')
 class CollectorCoverageContractTests(unittest.TestCase):
     """三个日更采集器必须用同一套 coverage 契约。
 

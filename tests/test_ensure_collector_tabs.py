@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import pytest
 import sys
 import unittest
 from pathlib import Path
@@ -25,6 +26,12 @@ from unittest.mock import patch
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+COLLECTORS_DIR = PROJECT_ROOT / 'collectors'
+if COLLECTORS_DIR.is_dir() and str(COLLECTORS_DIR) not in sys.path:
+    sys.path.insert(0, str(COLLECTORS_DIR))
+
+pytest.importorskip('cdp_endpoint', reason='private collectors repo is not installed')
 
 BI_HOST = "bi.example.test"
 BI_PATH = "/workTable/productOverview"
