@@ -23,6 +23,9 @@ for entry in (str(PROJECT_ROOT), str(COLLECTORS_DIR)):
     if entry not in sys.path:
         sys.path.insert(0, entry)
 
+import pytest
+pytest.importorskip('session_vault', reason='private collectors repo is not installed')
+
 import session_vault as vault  # noqa: E402
 
 

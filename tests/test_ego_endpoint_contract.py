@@ -21,6 +21,10 @@ for entry in (str(PROJECT_ROOT), str(PROJECT_ROOT / 'collectors')):
     if entry not in sys.path:
         sys.path.append(entry)
 
+pytest.importorskip('browser_fetch', reason='private collectors repo is not installed')
+pytest.importorskip('cdp_endpoint', reason='private collectors repo is not installed')
+pytest.importorskip('ego_browser', reason='private collectors repo is not installed')
+
 import browser_fetch  # noqa: E402
 import cdp_endpoint  # noqa: E402
 import ego_browser  # noqa: E402

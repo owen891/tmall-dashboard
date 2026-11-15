@@ -22,6 +22,10 @@ for entry in (str(PROJECT_ROOT), str(PROJECT_ROOT / 'collectors'), str(PROJECT_R
     if entry not in sys.path:
         sys.path.append(entry)
 
+import pytest
+pytest.importorskip('browser_runtime', reason='private collectors repo is not installed')
+pytest.importorskip('session_vault', reason='private collectors repo is not installed')
+
 import browser_runtime as runtime  # noqa: E402
 import session_vault as vault  # noqa: E402
 

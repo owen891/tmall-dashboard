@@ -18,6 +18,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(os.path.join(ROOT, 'collectors'))
 sys.path.append(os.path.join(ROOT, 'scripts'))
 
+import pytest
+pytest.importorskip('display_layout', reason='private collectors repo is not installed')
+
 import display_layout as layout  # noqa: E402
 
 
