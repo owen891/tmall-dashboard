@@ -8,7 +8,7 @@
 
 ## 1. 结论
 
-当前工作区有 **423 个条目**未提交：109 修改、7 新增、306 未跟踪、1 删除。
+审计时（提交前）工作区有 **423 个条目**未提交：109 修改、7 新增、306 未跟踪、1 删除。
 其中 **169 个产品项 + 12 个探针 = 181 个应进入快照提交**，**83 个是本机私有资产**，**154 个是应忽略/可删除的生成物**，**5 个必须人工确认**，**12 个是一次性探针（先提交现状，后续归档）**。
 
 最关键的阻塞不是“文件多”，而是 **5 个已跟踪文件 import 了未入库模块**：
@@ -214,9 +214,25 @@ git reset HEAD~1          # 撤销提交并取消暂存，工作区不变
 
 > `reports/` 已被 `.gitignore` 忽略，这些是本地证据，不会进入提交。
 
+## 10. 提交结果（2026-11-15 12:47–12:52）
 
+| commit | 内容 |
+|---|---|
+| `362ad3c` | `chore(snapshot)`：180 files，+23236/-848；3 个 API、2 个 service、27 个测试文件、rival-new 与 core-tracking 进入版本库 |
+| `957023f` | `fix(tests)`：5 个 collector 契约模块在无 `collectors/` 时 `pytest.importorskip` |
+| `8c240aa` | `fix(tests)`：4 个 collector-only 测试组加 skip；core-tracking 跳过前清理临时库 |
+| `c20d085` | `test(gates)`：9 条前缀 allowlist + `private_collectors_missing` 条件 |
 
+**最终验证（HEAD `c20d085`，干净 clone）**
 
+- `--level static`：PASS（18s）
+- `--level fast --install-deps`：PASS（336.9s）
+- pytest：**1462 passed / 40 skipped / 1 deselected / 247 subtests**（326.1s）
+- 40 个 skip 全部走 `EXISTING_PLATFORM_EXTERNAL_NOT_VERIFIED`，没有 `GATE_SKIP_FORBIDDEN`
+- 报告：`reports/clean-clone-20261115-final3-fast/`
 
+**提交后未处理的项**
 
-
+- 3 个 `E_REVIEW`：`AGENTS.md`、`config.yaml`、`docs/PRODUCTION_RUNBOOK.md`
+- 验证期间（12:47–12:53）另有 11 个文件被并发修改（万相台维度相关）和 4 个新文件产生，**不属于本次快照**，未提交
+- 243 个未跟踪私有/生成物仍留在本机
