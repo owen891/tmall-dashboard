@@ -8,11 +8,26 @@ data:
   watch_folder: "~/Downloads/tmall_data/"
   backup_folder: "data/backups/"
   backup_on_import: true
-  # 保留策略：单份备份约 3.3GB。
-  # 原值 30 份 ≈ 75GB；2026-09-20 收紧到 4，2026-10-08 应要求再收紧到 1。
-  # SAFE-01: 正式备份保护最新3个已验证代；容量冲突告警而非删保护副本。
+  # 保留策略：单份备份 = 主库大小，当前约 23GB（库随 fact_field_lineage 增长）。
+  # 历史：原值 30 份 ≈ 75GB；2026-09-20 收紧到 4，2026-10-08 再收紧到 1。
+  #
+  # 2026-10-29 实测校准：
+  # - max_backups **不能低于 3**：prune_verified_backups() 内部 `max(3, keep_newest)`
+  #   是 SAFE-01 的硬下限（保留最新 3 个已验证代），配小会被静默抬回 3。
+  # - max_backup_total_gb 由 20 提到 80：3 × 23GB = 69GB 是硬下限决定的常态占用，
+  #   20GB 永远达不到，只会让 `over_capacity` 每次都告警、进而被当成噪音忽略
+  #   （实测 F:\tmall-dashboard-backups 已达 71GB，就是「告警无效」的结果）。
+  # - 真正的修法不是调这两个数，而是给主库瘦身：fact_field_lineage 已 3400 万行，
+  #   归档工具 scripts/archive_lineage_raw.py 现存但无任何定时任务调用。
+  #
+  # 2026-10-29 方案调整（已落地）：
+  # - 每日全库备份任务 TmallDashboard-DailyBackup 已删除，改为 TmallDashboard-LightBackup
+  #   （03:10 跑 scripts/run_light_backup.ps1）：只备不可重建的小表，产出约 86MB，
+  #   保留 14 天 ≈ 1.2GB，替代原来 3 × 23GB = 69GB 的常态占用。
+  # - 下面两个数值仍保留给「全库快照」路径（写前快照、手工恢复演练）使用，
+  #   不再是每日常态开销。
   max_backups: 3
-  max_backup_total_gb: 20
+  max_backup_total_gb: 80
 
 thresholds:
   refund_warning: 0.20
