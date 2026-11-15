@@ -24,11 +24,16 @@ def _integrity(path):
         connection.close()
 
 
-def backup_database(source, destination=None, *, prune=True):
+def backup_database(source, destination=None, *, prune=True, profile='auto'):
     """Verified snapshot plus managed retention; experiments use prune=False.
 
     Positional API remains compatible. The old generic prune primitive still
     has C1-C6 semantics; formal backups now prune ONLY verified sidecar members.
+
+    ``profile='structural'`` is the cheap per-run rollback point for the 22GB
+    production database (see ``sqlite_snapshot.structural_manifest``); the
+    default ``'auto'`` resolves to structural only above 1GiB, so small
+    databases and every test fixture keep the strict per-value profile.
     """
     try:
         from scripts.sqlite_snapshot import create_snapshot, write_verified_sidecar
@@ -41,7 +46,7 @@ def backup_database(source, destination=None, *, prune=True):
         stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
         destination = source_path.parent / 'backups' / f'{source_path.stem}-{stamp}.db'
     # Any exception before the verified sidecar publication exits WITHOUT prune.
-    report = create_snapshot(source_path, destination)
+    report = create_snapshot(source_path, destination, profile=profile)
     report['manifest_path'] = write_verified_sidecar(report)
     report['pruned'] = []
     if prune:

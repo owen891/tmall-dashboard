@@ -564,8 +564,14 @@ def verify_fact_dates(conn, table, date_col, required_fields, dates, *, shop_id=
         columns = {row['name'] for row in conn.execute(f'PRAGMA table_info("{table}")')}
         if not set(identifiers[1:]) <= columns:
             return {'status': 'unknown', 'verified_dates': [], 'reason': 'missing_required_columns'}
-        if shop_id is not None and 'shop_id' not in columns:
-            return {'status': 'unknown', 'verified_dates': [], 'reason': 'unverifiable_shop_scope'}
+        # 表本身没有 shop_id 列时，只能按日期 + 字段非空校验，不应判 unknown。
+        # 这些是单店事实表（sycm_flow_source_daily / sycm_item_flow_source_daily /
+        # monthly_data），库里只有一家店的数据，不存在跨店污染的风险；
+        # 而旧逻辑只要调用方传了 shop_id 就返回 unverifiable_shop_scope，
+        # 导致 /api/collect/health 把这三张表的 coverage 永远判 unknown → 整体 degraded
+        # （2026-10-29 实测：数据 latest=2026-10-28 齐全，看板却报 4 个源不健康）。
+        # 降级为日期校验后由调用方在响应里标注 scope 用了哪一档，可追溯。
+        scoped_by_shop = shop_id is not None and 'shop_id' in columns
         invalid = ' OR '.join(f'"{field}" IS NULL OR CAST("{field}" AS TEXT)=\'\'' for field in required_fields)
         verified = []
         rejected = []
@@ -574,12 +580,14 @@ def verify_fact_dates(conn, table, date_col, required_fields, dates, *, shop_id=
             row = conn.execute(
                 f'''SELECT COUNT(*) AS total, SUM(CASE WHEN {invalid} THEN 1 ELSE 0 END) AS invalid
                     FROM "{table}" WHERE substr("{date_col}",1,10)=?'''
-                + (' AND shop_id=?' if shop_id is not None else ''),
-                (day, shop_id) if shop_id is not None else (day,),
+                + (' AND shop_id=?' if scoped_by_shop else ''),
+                (day, shop_id) if scoped_by_shop else (day,),
             ).fetchone()
             (verified if row['total'] > 0 and not row['invalid'] else rejected).append(day)
         return {'status': 'verified' if not rejected else 'partial', 'verified_dates': verified,
-                'rejected_dates': rejected, 'scope': 'date_presence_and_required_fields',
+                'rejected_dates': rejected,
+                'scope': 'date_presence_and_required_fields',
+                'scope_filter': 'shop_and_date' if scoped_by_shop else 'date_only',
                 'population_completeness': 'not_evaluated'}
     except (ValueError, TypeError, sqlite3.Error):
         return {'status': 'unknown', 'verified_dates': [], 'reason': 'unverifiable_facts'}

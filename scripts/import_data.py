@@ -14,7 +14,7 @@ import yaml
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from db import get_connection, get_db_path, init_db
 from scripts.backup_database import backup_database as verified_backup_database
-from scripts.utils import clean_percentage, clean_number, clean_int, clean_month, parse_date_range, is_valid_row, classify_action
+from scripts.import_cleaners import clean_percentage, clean_number, clean_int, clean_month, parse_date_range, is_valid_row, classify_action
 from services.source_resolution_service import record_daily_observation
 from services.import_service import import_service
 

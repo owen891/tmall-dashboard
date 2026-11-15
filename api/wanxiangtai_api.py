@@ -136,6 +136,41 @@ def _upsert_campaign_items(conn, shop_id: str, items: list[dict]) -> None:
         )
 
 
+def _upsert_lead_rows(conn, shop_id: str, leads: list[dict], batch_id: str) -> int:
+    """写入 promotion_lead_daily（引导访问潜客，商品×日粒度）。
+
+    只在 item_promotion 报表有数据时调用。主键 (shop_id, date, product_id)：
+    同一天重采会覆盖当天该商品行，不会累积重复。
+    """
+    written = 0
+    for row in leads:
+        conn.execute(
+            '''INSERT INTO promotion_lead_daily
+               (shop_id, date, product_id, inshop_uv, potential_uv, potential_uv_rate,
+                ad_spend, ad_pv, clicks, payment_amount, payment_orders, cart_adds,
+                source_batch_id, fetched_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+               ON CONFLICT(shop_id, date, product_id) DO UPDATE SET
+                 inshop_uv=excluded.inshop_uv,
+                 potential_uv=excluded.potential_uv,
+                 potential_uv_rate=excluded.potential_uv_rate,
+                 ad_spend=excluded.ad_spend,
+                 ad_pv=excluded.ad_pv,
+                 clicks=excluded.clicks,
+                 payment_amount=excluded.payment_amount,
+                 payment_orders=excluded.payment_orders,
+                 cart_adds=excluded.cart_adds,
+                 source_batch_id=excluded.source_batch_id,
+                 fetched_at=excluded.fetched_at''',
+            (shop_id, row['date'], row['product_id'], row.get('inshop_uv'),
+             row.get('potential_uv'), row.get('potential_uv_rate'), row.get('ad_spend'),
+             row.get('ad_pv'), row.get('clicks'), row.get('payment_amount'),
+             row.get('payment_orders'), row.get('cart_adds'), batch_id),
+        )
+        written += 1
+    return written
+
+
 @wanxiangtai_bp.route('/api/wanxiangtai/preview', methods=['POST'])
 def preview():
     """
@@ -383,6 +418,10 @@ def import_data():
             # 维度表先落：创意库 + 计划×商品映射
             _upsert_creatives(conn, shop_id, parsed.get('creatives') or [])
             _upsert_campaign_items(conn, shop_id, parsed.get('campaign_items') or [])
+            # 引导访问潜客（item_promotion 独有，商品×日粒度）落独立表。
+            # 此前该表只靠 scripts/fetch_wanxiangtai_lead.py 手工拉取，未纳入
+            # 日采集链，导致「引导潜客占比」长期无数据（末次 2026-10-20）。
+            _upsert_lead_rows(conn, shop_id, parsed.get('leads') or [], batch_id)
 
             # 创意报表的事实行只写 promotion_creative_daily，不进主事实表，
             # 否则会在 promotion_daily_facts 里留下无主键维度的幽灵行。

@@ -126,6 +126,17 @@ PAGE_DEFINITIONS = (
         'capability_keys': ('rival-analysis.view', 'rival-analysis.trend', 'rival-analysis.dmp_competition'),
     },
     {
+        'key': 'rival-new', 'label': '竞店新品', 'page_type': 'primary', 'route': '/rival-new',
+        'core_question': '竞店最近上了什么',
+        # 与 rival-analysis 的分工：那边看「卖得怎么样」，这边看「上了什么新品」。
+        # 数据域独立为 new_item（店铺新品榜 orderType=first_new），
+        # 不并入 market（类目成交榜 rankType=gmv）—— 排序口径不同，混算会把
+        # 「店内第 1 新」误当成「类目第 1 名」。
+        'nav_group': '市场', 'nav_icon': 'sparkles',
+        'data_domains': ('new_item',),
+        'capability_keys': ('rival-new.view', 'rival-new.store_filter', 'rival-new.item_appearances'),
+    },
+    {
         'key': 'catalog', 'label': '组件目录', 'page_type': 'admin', 'route': '/component-catalog',
         'nav_group': '工具', 'nav_icon': 'brackets',
         'core_question': '设计系统提供了哪些组件',
@@ -133,6 +144,13 @@ PAGE_DEFINITIONS = (
         # domain, so its gate is always satisfiable.
         'data_domains': (),
         'capability_keys': ('catalog.view',),
+    },
+    {
+        'key': 'core-tracking', 'label': '核心款追踪', 'page_type': 'primary', 'route': '/core-tracking',
+        'nav_group': '商品', 'nav_icon': 'target',
+        'core_question': '核心款每天的流量、转化、利润和推广效率是否达标',
+        'data_domains': ('product_daily', 'promotion_daily', 'product_master'),
+        'capability_keys': ('core-tracking.view', 'core-tracking.daily', 'core-tracking.mark'),
     },
     {
         'key': 'creative-board', 'label': '创意看板', 'page_type': 'primary', 'route': '/creative-board',
@@ -211,11 +229,17 @@ CAPABILITY_DEFINITIONS = (
     {'key': 'rival-analysis.view', 'page_key': 'rival-analysis', 'label': '查看竞品分析', 'mode': 'observe', 'support_level': 'conditional', 'data_domains': ('market',), 'metric_keys': (), 'api_endpoints': ('GET /api/sycm/rival-shops/summary',)},
     {'key': 'rival-analysis.trend', 'page_key': 'rival-analysis', 'label': '竞品趋势对比', 'mode': 'analyze', 'support_level': 'conditional', 'data_domains': ('market',), 'metric_keys': (), 'api_endpoints': ('GET /api/sycm/rival-shops/trend', 'GET /api/sycm/rival-items/trend')},
     {'key': 'rival-analysis.dmp_competition', 'page_key': 'rival-analysis', 'label': '达摩盘竞争视角', 'mode': 'observe', 'support_level': 'supported', 'data_domains': ('dmp_competition', 'dmp_shop'), 'metric_keys': (), 'api_endpoints': ('GET /api/dmp/competition/summary', 'GET /api/dmp/competition/rivals', 'GET /api/dmp/competition/detection', 'GET /api/dmp/competition/ad-strategy', 'GET /api/dmp/shop/summary')},
+    {'key': 'rival-new.view', 'page_key': 'rival-new', 'label': '查看竞店新品', 'mode': 'observe', 'support_level': 'conditional', 'data_domains': ('new_item',), 'metric_keys': (), 'api_endpoints': ('GET /api/new-item/status', 'GET /api/new-item/items')},
+    {'key': 'rival-new.store_filter', 'page_key': 'rival-new', 'label': '按竞店筛选新品', 'mode': 'observe', 'support_level': 'conditional', 'data_domains': ('new_item',), 'metric_keys': (), 'api_endpoints': ('GET /api/new-item/stores',)},
+    {'key': 'rival-new.item_appearances', 'page_key': 'rival-new', 'label': '商品跨店出现时间线', 'mode': 'analyze', 'support_level': 'conditional', 'data_domains': ('new_item',), 'metric_keys': (), 'api_endpoints': ('GET /api/new-item/item/<item_id>/appearances',)},
     # The catalog page is a static design-system showcase; `/api/version` is the
     # only endpoint its bundle calls, and it keeps the release gate satisfiable
     # without pretending a business data domain exists.
     {'key': 'catalog.view', 'page_key': 'catalog', 'label': '查看组件目录', 'mode': 'observe', 'support_level': 'supported', 'data_domains': (), 'metric_keys': (), 'api_endpoints': ('GET /api/version',)},
     {'key': 'creative-board.view', 'page_key': 'creative-board', 'label': '查看创意看板', 'mode': 'observe', 'support_level': 'supported', 'data_domains': (), 'metric_keys': (), 'api_endpoints': ('GET /api/creative-board',)},
+    {'key': 'core-tracking.view', 'page_key': 'core-tracking', 'label': '查看核心款清单', 'mode': 'observe', 'support_level': 'supported', 'data_domains': ('product_daily', 'promotion_daily', 'product_master'), 'metric_keys': ('net_sales', 'ad_roi', 'expense_ratio'), 'api_endpoints': ('GET /api/core-tracking/products',)},
+    {'key': 'core-tracking.daily', 'page_key': 'core-tracking', 'label': '查看核心款逐日明细', 'mode': 'analyze', 'support_level': 'conditional', 'data_domains': ('product_daily', 'promotion_daily'), 'metric_keys': ('ad_roi', 'payment_conversion_rate', 'average_order_value'), 'api_endpoints': ('GET /api/core-tracking/daily',)},
+    {'key': 'core-tracking.mark', 'page_key': 'core-tracking', 'label': '标记核心款', 'mode': 'mutate', 'support_level': 'conditional', 'data_domains': ('product_master',), 'metric_keys': (), 'api_endpoints': ('GET /api/core-tracking/candidates', 'POST /api/products/batch-tags', 'DELETE /api/products/batch-tags')},
 )
 
 
@@ -255,9 +279,11 @@ _PAGE_TARGET_FILES = {
     'market-ranking': ('frontend/ui_demo/pages/market-ranking.html', 'frontend/ui_demo/assets/market-ranking-live.js'),
     'flow-source': ('frontend/ui_demo/pages/flow-source.html', 'frontend/ui_demo/assets/flow-source-live.js'),
     'rival-analysis': ('frontend/ui_demo/pages/rival-analysis.html', 'frontend/ui_demo/assets/rival-analysis-live.js'),
+    'rival-new': ('frontend/ui_demo/pages/rival-new.html', 'frontend/ui_demo/assets/rival-new-live.js'),
     # The catalog renders from ui-components.js only — it has no page adapter.
     'catalog': ('frontend/ui_demo/pages/component-catalog.html', 'frontend/ui_demo/assets/ui-components.js'),
     'creative-board': ('frontend/ui_demo/pages/creative-board.html', 'frontend/ui_demo/assets/creative-board-live.js'),
+    'core-tracking': ('frontend/ui_demo/pages/core-tracking.html', 'frontend/ui_demo/assets/core-tracking-live.js'),
 }
 
 

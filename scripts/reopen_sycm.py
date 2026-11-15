@@ -1,85 +1,52 @@
-"""通过CDP关闭挂死的生意参谋页面并重新打开"""
-import json, urllib.request, time, sys
+"""重开/刷新生意参谋页面（在 ego 采集空间里，不动用户窗口）。
 
-# 1. 找到生意参谋页面
-req = urllib.request.Request('http://127.0.0.1:9223/json')
-tabs = json.loads(urllib.request.urlopen(req, timeout=10).read().decode())
-sycm_tabs = [t for t in tabs if 'sycm.taobao.com' in t.get('url', '')]
-print(f"找到 {len(sycm_tabs)} 个生意参谋页面")
+旧版（2026-11-03 之前）直接连 9223 的 CDP，把找到的每一个 `sycm.taobao.com` 标签
+统统 Target.closeTarget 掉再开一个 —— 那会连用户自己正在看的生意参谋页面一起关掉，
+正是「采集影响我正常用浏览器」的来源之一。
 
-import websocket
+现在：
+  1. 只操作 ego 的 `tmall-collect` 采集空间（agent 自己的窗口）；
+  2. 复用空间里已有的 sycm 页面并 reload；没有就新开一个；
+  3. 绝不关闭不属于采集空间的标签。
+"""
 
-# 2. 关闭挂死的生意参谋页面
-for tab in sycm_tabs:
-    tab_id = tab['id']
-    print(f"关闭页面: {tab_id}")
-    # 用browser级WS关闭
-    req = urllib.request.Request('http://127.0.0.1:9223/json/version')
-    ver = json.loads(urllib.request.urlopen(req, timeout=10).read().decode())
-    ws = websocket.create_connection(ver['webSocketDebuggerUrl'], suppress_origin=True, timeout=15)
-    ws.send(json.dumps({"id": 1, "method": "Target.closeTarget", "params": {"targetId": tab_id}}))
-    # 读取响应
-    try:
-        while True:
-            msg = json.loads(ws.recv())
-            if msg.get('id') == 1:
-                print(f"  关闭结果: {msg.get('result', {}).get('success', False)}")
-                break
-    except Exception as e:
-        print(f"  读取响应失败（页面可能已关闭）: {e}")
-    ws.close()
-    time.sleep(2)
+from __future__ import annotations
 
-# 3. 验证已关闭
-time.sleep(2)
-req = urllib.request.Request('http://127.0.0.1:9223/json')
-tabs = json.loads(urllib.request.urlopen(req, timeout=10).read().decode())
-sycm_left = [t for t in tabs if 'sycm.taobao.com' in t.get('url', '')]
-print(f"剩余生意参谋页面: {len(sycm_left)}")
+import argparse
+import os
+import sys
+from pathlib import Path
 
-# 4. 重新打开生意参谋首页
-print("重新打开生意参谋页面...")
-req = urllib.request.Request('http://127.0.0.1:9223/json/version')
-ver = json.loads(urllib.request.urlopen(req, timeout=10).read().decode())
-ws = websocket.create_connection(ver['webSocketDebuggerUrl'], suppress_origin=True, timeout=15)
-ws.send(json.dumps({
-    "id": 2,
-    "method": "Target.createTarget",
-    "params": {"url": "https://sycm.taobao.com/portal/home.htm"}
-}))
-try:
-    while True:
-        msg = json.loads(ws.recv())
-        if msg.get('id') == 2:
-            new_id = msg.get('result', {}).get('targetId')
-            print(f"新页面ID: {new_id}")
-            break
-except Exception as e:
-    print(f"创建页面响应失败: {e}")
-ws.close()
+_COLLECTORS_DIR = str(Path(__file__).resolve().parents[1] / "collectors")
+if _COLLECTORS_DIR not in sys.path:
+    sys.path.append(_COLLECTORS_DIR)
 
-# 5. 等待页面加载，然后测试WS连通性
-print("等待页面加载...")
-time.sleep(10)
+import ego_space  # noqa: E402
 
-req = urllib.request.Request('http://127.0.0.1:9223/json')
-tabs = json.loads(urllib.request.urlopen(req, timeout=10).read().decode())
-sycm_new = [t for t in tabs if 'sycm.taobao.com' in t.get('url', '')]
-print(f"生意参谋页面数: {len(sycm_new)}")
-for t in sycm_new:
-    print(f"  [{t.get('title','')[:40]}] {t.get('url','')[:80]}")
+SYCM_HOME = "https://sycm.taobao.com/portal/home.htm"
 
-# 测试新页面WS
-if sycm_new:
-    import websocket as ws2
-    try:
-        w = ws2.create_connection(sycm_new[0]['webSocketDebuggerUrl'], suppress_origin=True, timeout=10)
-        w.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"expression": "document.title", "returnByValue": True}}))
-        while True:
-            msg = json.loads(w.recv())
-            if msg.get('id') == 1:
-                print(f"✓ 新页面WS正常, 标题: {msg.get('result', {}).get('result', {}).get('value', '')}")
-                break
-        w.close()
-    except Exception as e:
-        print(f"✗ 新页面WS测试失败: {e}")
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="在 ego 采集空间里重开生意参谋页面")
+    parser.add_argument("--url", default=SYCM_HOME)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+
+    if not ego_space.available():
+        print("[错误] 找不到 ego-browser.exe（ego lite 未安装或版本目录异常）")
+        return 21
+
+    pages = ego_space.list_pages()
+    sycm = [p for p in pages if "sycm.taobao.com" in (p.get("url") or "")]
+    if args.json:
+        import json
+        print(json.dumps({"ok": True, "space": ego_space.space_name(), "before": sycm}, ensure_ascii=False))
+
+    page = ego_space.page_for(args.url)
+    # 页面已经存在时 page_for 会 goto（等价于重开），这里再打一次确认地址。
+    print(f"采集空间 {page['spaceId']} / {page['label']} -> {page['url']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

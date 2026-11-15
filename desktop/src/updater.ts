@@ -1,13 +1,37 @@
-import { app, type BrowserWindow, dialog } from 'electron'
+import { app, type BrowserWindow, dialog, shell } from 'electron'
+import { execFile } from 'node:child_process'
 import { rm } from 'node:fs/promises'
+import { promisify } from 'node:util'
 import { autoUpdater } from 'electron-updater'
-import { isWindowsLockError, pendingUpdateDirectories } from './updater-helpers'
+import {
+  isMacSignatureError,
+  isWindowsLockError,
+  parseCodesignSignature,
+  pendingUpdateDirectories,
+  type MacSignatureKind,
+} from './updater-helpers'
 import { zhCN } from './i18n'
 
 const UPDATE_FEEDS = [
   'https://gitcode.com/owen891/tmall-dashboard/releases/latest/download',
   'https://github.com/owen891/tmall-dashboard/releases/latest/download',
 ] as const
+
+const MANUAL_DOWNLOAD_URL = 'https://github.com/owen891/tmall-dashboard/releases/latest'
+
+const runFile = promisify(execFile)
+
+// ad-hoc 签名的 App 无法被 Squirrel.Mac 安装，先探明签名类型再决定走自动更新还是下载页。
+async function macSignatureKind(): Promise<MacSignatureKind> {
+  if (process.platform !== 'darwin' || !app.isPackaged) return 'unknown'
+  try {
+    const { stderr } = await runFile('codesign', ['-dv', '--verbose=2', process.execPath])
+    return parseCodesignSignature(stderr)
+  } catch (error) {
+    const stderr = (error as { stderr?: unknown }).stderr
+    return typeof stderr === 'string' ? parseCodesignSignature(stderr) : 'unknown'
+  }
+}
 
 export type UpdateStatus =
   | { state: 'checking' }
@@ -65,18 +89,39 @@ export function createDesktopUpdater(options: UpdaterOptions): DesktopUpdater {
       void showMessage({ type: 'info', title: zhCN.updateTitle, message: zhCN.alreadyLatest, buttons: [zhCN.confirm] })
     }
   })
-  autoUpdater.on('update-available', info => {
-    publish({ state: 'available', version: info.version })
-    void showMessage({
+  const openDownloadPage = async (version?: string) => {
+    const result = await showMessage({
       type: 'info',
       title: zhCN.updateTitle,
-      message: zhCN.updateAvailable.replace('{version}', info.version),
+      message: version
+        ? zhCN.updateNeedsManualDownload.replace('{version}', version)
+        : zhCN.updateNeedsManualDownload.replace('{version}', ''),
+      buttons: [zhCN.openDownloadPage, zhCN.later],
+      defaultId: 0,
+      cancelId: 1,
+    })
+    if (result.response === 0) await shell.openExternal(MANUAL_DOWNLOAD_URL)
+  }
+
+  const offerUpdate = async (version: string) => {
+    if (process.platform === 'darwin' && (await macSignatureKind()) !== 'developer-id') {
+      await openDownloadPage(version)
+      return
+    }
+    const result = await showMessage({
+      type: 'info',
+      title: zhCN.updateTitle,
+      message: zhCN.updateAvailable.replace('{version}', version),
       buttons: [zhCN.downloadUpdate, zhCN.later],
       defaultId: 0,
       cancelId: 1,
-    }).then(result => {
-      if (result.response === 0) void autoUpdater.downloadUpdate()
     })
+    if (result.response === 0) void autoUpdater.downloadUpdate()
+  }
+
+  autoUpdater.on('update-available', info => {
+    publish({ state: 'available', version: info.version })
+    void offerUpdate(info.version)
   })
   autoUpdater.on('download-progress', progress => {
     publish({ state: 'downloading', percent: Math.max(0, Math.min(100, progress.percent)) })
@@ -98,6 +143,10 @@ export function createDesktopUpdater(options: UpdaterOptions): DesktopUpdater {
   })
   autoUpdater.on('error', error => {
     publish({ state: 'error', message: errorMessage(error) })
+    if (isMacSignatureError(error)) {
+      void openDownloadPage()
+      return
+    }
     if (!isWindowsLockError(error)) return
     void clearPendingUpdateCache().then(() => showMessage({
       type: 'warning',

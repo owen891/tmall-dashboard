@@ -46,6 +46,12 @@ if PROJECT_ROOT not in sys.path:
 # tests/test_collection_pipeline_architecture.py 会断言两边不漂移。
 # 绝对下限只用于「基本没采到」的兜底，判断「采了但只采了一半」靠基线比例。
 TABLE_SPECS = [
+    # daily_data 的字段验收只看「必有维度 + 成交」，流量列用 _coverage_specs 判。
+    # 为什么不把 ipv 塞进 required_fields：verify_fact_dates 是「任一行该字段为空
+    # 即整日 reject」的严格语义，而真实正常日也有 0.2~1.6% 的商品本来就没访客
+    # （2026-10-25~11-08 实测覆盖 98.4%~99.9%），直接加会让每天都误判。
+    # 而 2026-11-03/04 的分布是断裂的：ipv 仅 0.3% 覆盖、ad_spend 0%。所以用
+    # 覆盖率下限判「整天没产出流量口径」，才是贴合数据形态的判据。
     ("daily_data", "date", "bi_daily",
      ("product_id", "date", "payment_amount"), 1),
     ("sycm_flow_source_daily", "stat_date", "sycm_flow",
@@ -58,6 +64,21 @@ TABLE_SPECS = [
      ("date", "channel", "ad_spend", "clicks"), 1),
 ]
 
+# 覆盖率验收：某列在当日行里的非空比例低于下限，说明「源端整批没产出该口径」。
+# 与 required_fields 的区别：那条是「任一行为空即不合格」，适合必须有值的维度列；
+# 这条面向「正常天也有少量空值」的指标列，只看整体覆盖是否塌陷。
+# 阈值取 0.5：实测正常日 ipv 覆盖 98.4%~99.9%，异常日（2026-11-03/04）仅 0.3%，
+# 两者相差两个数量级，中间留足余量，不会因个别商品无访客而误报。
+COVERAGE_MIN_RATIO = 0.5
+COVERAGE_SPECS = [
+    # (表, 日期列, 采集来源, [(列名, 中文说明)])
+    # BI 对某些天整批返回 visitor/adCost 为 '--'，只留财务字段。此时行数、成交额
+    # 都正常，只有流量列全空 —— 旧验收完全看不出来，复盘页却会渲染出
+    # 「推广花费 ¥0 / 净费比 0.00%」。这两个列就是这种「半残日」的探针。
+    ("daily_data", "date", "bi_daily",
+     [("ipv", "访客数"), ("ad_spend", "推广花费")]),
+]
+
 # 派生表：依赖 daily_data，单独判断是否需要重跑汇总
 DERIVED_SPECS = [
     ("store_daily_facts", "date", "aggregate", ("date", "payment_amount"), 1),
@@ -68,6 +89,16 @@ BASELINE_DAYS = 14
 # 相对基线的最低容忍比例。0.5 能抓住 10-22 那次 239/900≈0.27 的部分失败，
 # 又不会因为某天少采几十行而误报。
 DEFAULT_MIN_BASELINE_RATIO = 0.5
+
+# 分组维度验收：按「类目 × 名次」分页采集的源，少采一个类目时总行数只掉 1/N，
+# 光看行数阈值只能得到「1200 < 1500」这种模糊结论，既不知道缺哪个类目，也无法
+# 定向补采。这里按分组键与基线窗口比对，直接点名缺失的分组。
+# 生产实例：2026-10-27 sycm_market 的连裤袜 201581901 请求超时，商品排行只存了
+# 4 个类目 × 300 = 1200 行（应为 5 × 300 = 1500），catchup 补采时仍按全量重跑、
+# 又超时一次，最终 Result=1 但报告里只有行数，没有人知道缺的是连裤袜。
+GROUP_SPECS = {
+    "sycm_market_item_rank": "cate_id",
+}
 
 
 def default_db_path(project_root: str) -> str:
@@ -119,6 +150,68 @@ def baseline_median(conn: sqlite3.Connection, table: str, date_col: str,
     return (counts[middle - 1] + counts[middle]) / 2.0
 
 
+def baseline_groups(conn: sqlite3.Connection, table: str, date_col: str, group_col: str,
+                    day: str, lookback_days: int = BASELINE_DAYS) -> dict:
+    """基线窗口内出现过的分组键 -> 该组单日最大行数。"""
+    try:
+        rows = conn.execute(
+            f'''SELECT "{group_col}" AS g, MAX(n) FROM (
+                    SELECT "{group_col}", "{date_col}" AS d, COUNT(*) AS n
+                    FROM "{table}"
+                    WHERE "{date_col}" >= date(?, '-{int(lookback_days)} days')
+                      AND "{date_col}" < ?
+                      AND "{group_col}" IS NOT NULL AND "{group_col}" <> ''
+                    GROUP BY "{group_col}", "{date_col}"
+                ) GROUP BY "{group_col}"''',
+            (day, day),
+        ).fetchall()
+    except sqlite3.Error:
+        return {}
+    return {str(row[0]): int(row[1]) for row in rows}
+
+
+def today_groups(conn: sqlite3.Connection, table: str, date_col: str, group_col: str,
+                 day: str) -> dict:
+    try:
+        rows = conn.execute(
+            f'''SELECT "{group_col}", COUNT(*) FROM "{table}"
+                WHERE "{date_col}" = ?
+                  AND "{group_col}" IS NOT NULL AND "{group_col}" <> ''
+                GROUP BY "{group_col}"''',
+            (day,),
+        ).fetchall()
+    except sqlite3.Error:
+        return {}
+    return {str(row[0]): int(row[1]) for row in rows}
+
+
+def check_groups(conn: sqlite3.Connection, table: str, date_col: str, day: str) -> dict:
+    """按 GROUP_SPECS 比对分组覆盖，返回 {"expected": n, "present": n, "missing": [...]}。
+
+    基线里出现、当天完全没出现的分组键记为缺失。基线窗口本身为空（新源）时不做判断。
+    """
+    group_col = GROUP_SPECS.get(table)
+    if not group_col:
+        return {}
+    expected = baseline_groups(conn, table, date_col, group_col, day)
+    if not expected:
+        return {}
+    present = today_groups(conn, table, date_col, group_col, day)
+    missing = sorted(key for key in expected if key not in present)
+    result = {
+        "column": group_col,
+        "expected": len(expected),
+        "present": len(present),
+        "missing": missing,
+    }
+    # 少行的分组也点名（例如某类目只采到 120 名而不是 300 名）
+    short = sorted(key for key in expected
+                   if key in present and present[key] < expected[key] * 0.5)
+    if short:
+        result["short"] = short
+    return result
+
+
 def check_partition(conn: sqlite3.Connection, table: str, date_col: str, day: str,
                     required_fields, min_rows: int,
                     min_baseline_ratio: float = DEFAULT_MIN_BASELINE_RATIO):
@@ -163,6 +256,17 @@ def check_partition(conn: sqlite3.Connection, table: str, date_col: str, day: st
             complete = False
             detail["reasons"].append("below_baseline_ratio")
 
+    # 分组维度：行数够也可能整块类目缺失，这里点名缺哪个。
+    groups = check_groups(conn, table, date_col, day)
+    if groups:
+        detail["groups"] = groups
+        if groups.get("missing"):
+            complete = False
+            detail["reasons"].append("missing_groups")
+        if groups.get("short"):
+            complete = False
+            detail["reasons"].append("short_groups")
+
     # 字段级验收：复用 API 侧权威实现，禁止在这里另写一套。
     try:
         from services.collector_run_service import verify_fact_dates
@@ -182,8 +286,60 @@ def check_partition(conn: sqlite3.Connection, table: str, date_col: str, day: st
         complete = False
         detail["reasons"].append("required_fields_incomplete")
 
+    # 覆盖率验收：某列非空比例塌陷 = 源端整批没产出该口径（不是「这天真的为 0」）。
+    # 为什么不能塞进 required_fields：verify_fact_dates 是「任一行该字段为空即整日
+    # reject」，而正常日也有 0.2~1.6% 的商品本来就没访客。用覆盖率能区分
+    # 「个别商品无流量」（98%+）与「整批没给」（0.3%，2026-11-03/04 实测）。
+    coverage = check_coverage(conn, table, date_col, day)
+    if coverage:
+        detail["coverage"] = coverage
+        if coverage.get("failed"):
+            complete = False
+            detail["reasons"].append("traffic_columns_missing")
+
     detail["status"] = "verified" if complete else "partial"
     return complete, detail
+
+
+def check_coverage(conn: sqlite3.Connection, table: str, date_col: str, day: str):
+    """按 COVERAGE_SPECS 检查指标列的非空覆盖率，返回明细或 None（无该表配置）。"""
+    rows = [entry for entry in COVERAGE_SPECS if entry[0] == table]
+    if not rows:
+        return None
+    _, _, _, columns = rows[0]
+    try:
+        present = {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+    except sqlite3.Error:
+        return None
+    usable = [(col, label) for col, label in columns if col in present]
+    if not usable:
+        return None
+    select = ', '.join(
+        f'ROUND(1.0*SUM(CASE WHEN "{col}" IS NULL THEN 0 ELSE 1 END)/COUNT(*), 4)'
+        for col, _ in usable)
+    row = conn.execute(
+        f'SELECT COUNT(*), {select} FROM "{table}" WHERE substr("{date_col}",1,10)=?',
+        (day,),
+    ).fetchone()
+    total = row[0] or 0
+    if not total:
+        return None
+    ratios = {}
+    failed = False
+    for index, (col, label) in enumerate(usable, start=1):
+        ratio = row[index]
+        ratios[col] = ratio
+        if ratio is not None and ratio < COVERAGE_MIN_RATIO:
+            failed = True
+    # 只为「有值的那部分」解释，缺列名点出来，方便直接判断该补采什么。
+    missing = [label for col, label in usable
+               if ratios.get(col) is not None and ratios[col] < COVERAGE_MIN_RATIO]
+    return {
+        "ratios": ratios,
+        "min_ratio": COVERAGE_MIN_RATIO,
+        "failed": failed,
+        "missing_columns": missing,
+    }
 
 
 def inspect_dates(conn: sqlite3.Connection, dates, min_baseline_ratio: float = DEFAULT_MIN_BASELINE_RATIO):

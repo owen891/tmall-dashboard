@@ -16,7 +16,8 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from app import create_app
 from db import init_db
-from scripts.sqlite_snapshot import create_snapshot, verify_manifest
+from scripts.sqlite_snapshot import (create_snapshot, resolve_profile, verify_manifest,
+                                     verify_structural)
 
 
 FORMAL_ROUTES = (
@@ -61,10 +62,11 @@ def run_recovery_drill(source_database_path):
     with tempfile.TemporaryDirectory(prefix='tmall-recovery-drill-') as directory:
         copy_path = Path(directory) / 'dashboard.db'
         snapshot = create_snapshot(source, copy_path)
-        before = verify_manifest(copy_path, snapshot['manifest'])
-        init_db(str(copy_path))
         # Migration may add columns/tables but must not silently change values.
-        after = verify_manifest(copy_path, snapshot['manifest'], allow_schema_changes=True)
+        verify = verify_manifest if snapshot['manifest'].get('version') == 1 else verify_structural
+        before = verify(copy_path, snapshot['manifest'])
+        init_db(str(copy_path))
+        after = verify(copy_path, snapshot['manifest'], allow_schema_changes=True)
         database = _database_report(copy_path)
     return {
         'ok': True,
@@ -102,7 +104,8 @@ def run_preflight(database_path=None, *, username=None, password=None, require_a
             app_config['DASHBOARD_PASSWORD'] = password
         app = create_app(app_config)
         if snapshot:
-            verify_manifest(runtime_path, snapshot['manifest'], allow_schema_changes=True)
+            verify = verify_manifest if snapshot['manifest'].get('version') == 1 else verify_structural
+            verify(runtime_path, snapshot['manifest'], allow_schema_changes=True)
         database = _database_report(runtime_path)
         database['source_path'] = str(source)
         database['snapshot_verified'] = snapshot is not None

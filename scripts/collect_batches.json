@@ -1,0 +1,91 @@
+{
+  "_comment": "采集批定义（唯一权威）。scripts/daily_collect_all.ps1 按 daily_batches 顺序逐批调用 run_daily_collect.ps1。表名/日期列/脚本名不在这里重复——那些以 api/collect_api.py 的 DATA_SOURCES 为准，scripts/collect_batches.py --validate 负责校验两边不漂移。",
+  "version": 1,
+  "daily_batches": [
+    {
+      "key": "sycm",
+      "name": "生意参谋 店铺流量+单品流量",
+      "sources": [
+        "sycm_flow",
+        "sycm_item_flow"
+      ],
+      "timeout_seconds": 1800,
+      "note": "sycm_item_flow 逐商品串行采集（每品 2-5 秒，每 10 品再休息），默认 600 秒不够，单独放宽。"
+    },
+    {
+      "key": "market",
+      "name": "生意参谋 市场数据",
+      "sources": [
+        "sycm_market"
+      ],
+      "timeout_seconds": 1200,
+      "note": "5 个叶子类目 × 2 个阶段；单类目超时曾导致 2026-10-27 只采到 4 个类目。"
+    },
+    {
+      "key": "wanxiangtai",
+      "name": "万相台 推广",
+      "sources": [
+        "wanxiangtai"
+      ],
+      "timeout_seconds": 900,
+      "note": "按天 × 报表逐项导入，采集器自带 quality_gate 与 return_code。"
+    },
+    {
+      "key": "bi",
+      "name": "边界BI 商品日度+月度",
+      "sources": [
+        "bi_daily",
+        "bi_wide",
+        "bi_monthly"
+      ],
+      "timeout_seconds": 900,
+      "note": "bi_wide 是 export_bi_wide.py，导出宽表补成本/利润列（接口拿不到 inDisplay=False 的 142 个成本列），与 bi_daily 写同一张 daily_data；bi_monthly 是 aggregate_monthly.py，把当月 staging 汇总成月度事实。"
+    }
+  ],
+  "sources": {
+    "bi_daily": {
+      "scheduled": true,
+      "note": "商品日度全量（676 列），daily_data 的唯一来源。"
+    },
+    "bi_wide": {
+      "scheduled": true,
+      "note": "商品总览宽表导出，补充成本/利润列到同一张 daily_data（supplementary 源，不独立判健康度）。"
+    },
+    "bi_monthly": {
+      "scheduled": true,
+      "note": "月度汇总，由当月日度 staging 聚合。"
+    },
+    "sycm_flow": {
+      "scheduled": true,
+      "note": "店铺级流量来源。"
+    },
+    "sycm_item_flow": {
+      "scheduled": true,
+      "note": "单品级渠道明细，支持按商品局部重试。"
+    },
+    "sycm_market": {
+      "scheduled": true,
+      "note": "行业排行，缺任一 cate_id 即判不完整。"
+    },
+    "wanxiangtai": {
+      "scheduled": true,
+      "note": "推广日度事实 + 创意事实。"
+    },
+    "dts_market": {
+      "scheduled": false,
+      "note": "DATA_SOURCES 里 enabled=False：依赖挖象浏览器 CDP 9224 + 店透视插件，环境未就绪，只能按需从 API 触发。"
+    },
+    "dmp_shop": {
+      "scheduled": false,
+      "note": "DATA_SOURCES 里 enabled=False：DMP 需人工登录，window 节奏人工触发。"
+    },
+    "dmp_competition": {
+      "scheduled": false,
+      "note": "DATA_SOURCES 里 enabled=False：同 dmp_shop，需挖象浏览器 + 人工登录。"
+    },
+    "new_item": {
+      "scheduled": false,
+      "note": "DATA_SOURCES 里按 batch_import 登记：数据来自外部多竞店采集库（fatiaocheng 项目 monitor.sqlite），本项目只做本地导入，不碰浏览器。各店采集节奏不同（实测分 3 批、跨 30 小时），新鲜度按 fresh_days=3 判。"
+    }
+  }
+}

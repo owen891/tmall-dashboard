@@ -871,6 +871,7 @@ def generate_alerts(conn, period):
     actual = conn.execute('''
         SELECT COUNT(*) as row_count,
                SUM(payment_amount) as gsv,
+               SUM(net_sales) as net_sales,
                SUM(ad_spend) as ad_spend,
                AVG(payment_conversion) as conversion
         FROM monthly_data WHERE month = ?
@@ -881,6 +882,7 @@ def generate_alerts(conn, period):
     actual.pop('row_count', None)
 
     gsv_actual = actual.get('gsv', 0) or 0
+    net_sales_actual = actual.get('net_sales', 0) or 0
     ad_actual = actual.get('ad_spend', 0) or 0
     gsv_target = target.get('target_gsv', 0) or 0
     ad_target = target.get('target_ad_spend', 0) or 0
@@ -909,17 +911,17 @@ def generate_alerts(conn, period):
                   f'当前完成{gsv_progress*100:.1f}%，时间进度{time_progress*100:.1f}%，缺口¥{(gsv_target-gsv_actual)/10000:.1f}万',
                   'gsv', gsv_actual, gsv_target, period))
 
-    # 预警2：费比超标
-    if gsv_actual > 0 and target_ad_ratio > 0:
-        actual_ad_ratio = ad_actual / gsv_actual
+    # 预警2：净费比超标（全项目统一口径：推广花费 ÷ 净销售额）
+    if net_sales_actual > 0 and target_ad_ratio > 0:
+        actual_ad_ratio = ad_actual / net_sales_actual
         if actual_ad_ratio > target_ad_ratio * 1.3:
             severity = 'critical' if actual_ad_ratio > target_ad_ratio * 1.5 else 'high'
             conn.execute('''
                 INSERT INTO alerts (alert_date, alert_type, severity, title, detail, metric_name, current_value, target_value, period)
                 VALUES (date('now'), 'ad_ratio_exceed', ?, ?, ?, ?, ?, ?, ?)
-            ''', (severity, '费比超标',
-                  f'实际费比{actual_ad_ratio*100:.1f}%，目标{target_ad_ratio*100:.1f}%，超{(actual_ad_ratio-target_ad_ratio)*100:.1f}个百分点',
-                  'ad_ratio', actual_ad_ratio, target_ad_ratio, period))
+            ''', (severity, '净费比超标',
+                  f'实际净费比{actual_ad_ratio*100:.1f}%，目标{target_ad_ratio*100:.1f}%，超{(actual_ad_ratio-target_ad_ratio)*100:.1f}个百分点',
+                  'net_expense_ratio', actual_ad_ratio, target_ad_ratio, period))
 
     # 预警3：智能预测不达标
     if gsv_target > 0 and time_progress > 0.1 and time_progress < 0.9:

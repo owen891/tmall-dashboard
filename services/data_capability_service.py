@@ -1,7 +1,19 @@
 from collections import OrderedDict
 
-from db import get_db
+from utils.cache import cache as _catalog_cache, read_mutation_generation
+
+from db import get_db, get_db_path
 from services.metric_definitions import metric_metadata
+
+
+# build_catalog 会对 19 个数据域 × 35 张源表跑 COUNT/COUNT(DISTINCT)/MIN/MAX
+# 全表扫描，在 25GB 生产库上冷启动约 8.5s、热缓存约 1.2s，而前端每个页面
+# 加载都会请求能力目录（导航过滤 + 页面门控），不缓存时每次换页都重付。
+# 全量构建结果按 (db_path, mutation generation) 缓存：任何写库路径都会
+# bump generation（Web 端 after_request、后台脚本），旧键自动失效；TTL 只
+# 是兜底。过滤（domain/availability）在缓存副本上做，所有过滤组合共享同
+# 一次全量构建。
+CATALOG_CACHE_TTL_SECONDS = 300
 
 
 AVAILABILITIES = (
@@ -269,6 +281,24 @@ DOMAIN_DEFINITIONS = OrderedDict([
         'capabilities_when_available': ('view', 'export'),
         'limitations': ('同行同层的 GMV/IPV/转化率仅分档串（generalized*），与本店精确值不可直连比较',),
     }),
+    ('new_item', {
+        'label': '竞店新品监控',
+        'source_tables': ('new_item_store', 'new_item_snapshot', 'new_item_run'),
+        'grain': ('store_id', 'item_id', 'captured_at'),
+        'date_column': 'captured_at',
+        'entity_column': 'item_id',
+        'raw_fields': ('store_id', 'item_id', 'captured_at', 'rank_in_store',
+                       'title', 'price', 'sales_text', 'activity'),
+        'required_fields': ('store_id', 'item_id', 'captured_at'),
+        'metric_keys': (),
+        'consumer_pages': ('rival-new',),
+        'capabilities_when_available': ('view',),
+        'limitations': (
+            'rank_in_store 是店内按上架时间倒序的名次，不是类目成交排名',
+            '一次采集覆盖的店数不等于库内全部竞店（采集串行逐店、各店节奏不同）',
+            '销量为「N人付款」累计展示值，不是日销',
+        ),
+    }),
 ])
 
 
@@ -444,17 +474,33 @@ def _domain(connection, key, definition):
     }
 
 
+def _build_full_catalog(db_path):
+    with get_db(db_path) as connection:
+        return [
+            _domain(connection, key, definition)
+            for key, definition in DOMAIN_DEFINITIONS.items()
+        ]
+
+
 def build_catalog(db_path=None, *, domain=None, availability=None):
     if domain is not None and domain not in DOMAIN_DEFINITIONS:
         raise ValueError(f'unknown domain: {domain}')
     if availability is not None and availability not in AVAILABILITIES:
         raise ValueError(f'unknown availability: {availability}')
-    with get_db(db_path) as connection:
-        domains = [
-            _domain(connection, key, definition)
-            for key, definition in DOMAIN_DEFINITIONS.items()
-            if domain is None or key == domain
-        ]
+    resolved_path = db_path if db_path is not None else get_db_path()
+    # generation 必须从同一个库读：键里的代数才对应这份目录数据的状态。
+    generation = read_mutation_generation(resolved_path)
+    cache_key = f'data-capability-catalog:{resolved_path}:g{generation}'
+    domains = _catalog_cache.get(cache_key)
+    if domains is None:
+        domains = _build_full_catalog(resolved_path)
+        # generation 读取失败时（迁移未跑、库暂不可用）不能写缓存：键里
+        # 没有 generation，写进去就放弃了跨进程失效能力（与 cached_api
+        # 的 CACHE-01 处理一致）。
+        if generation is not None:
+            _catalog_cache.set(cache_key, domains, CATALOG_CACHE_TTL_SECONDS)
+    if domain is not None:
+        domains = [item for item in domains if item['key'] == domain]
     if availability is not None:
         domains = [item for item in domains if item['availability'] == availability]
     counts = {state: sum(item['availability'] == state for item in domains) for state in AVAILABILITIES}

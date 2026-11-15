@@ -29,9 +29,11 @@ _PUBLIC_APPLICATION_PAGES = frozenset({
     'goals',
     'flow-source',
     'rival-analysis',
+    'rival-new',
     'component-catalog',
     'creative-board',
     'period-review',
+    'core-tracking',
 })
 
 

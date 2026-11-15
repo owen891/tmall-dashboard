@@ -12,8 +12,8 @@ const OUT = path.join(__dirname, '..', 'logs', `flow_dialog_${ITEM_ID}.png`);
 const CHROME = process.env.TMALL_CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 
 (async () => {
-  const { chromium } = require('playwright');
-  const browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  const { launchLocalBrowser } = require('./lib/local-browser.cjs');
+  const browser = await launchLocalBrowser({ executablePath: CHROME });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
   const errors = [];
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });

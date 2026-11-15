@@ -100,7 +100,13 @@ class PromotionRepo:
                     MAX(link.expected_rows) AS _link_expected_rows,
                     MAX(link.observed_payment) AS _link_observed_payment,
                     MAX(link.observed_net) AS _link_observed_net,
-                    MAX(link.link_net_sales) AS link_net_sales,'''
+                    MAX(link.link_net_sales) AS link_net_sales,
+                    MAX(link.link_refund_amount) AS link_refund_amount,
+                    MAX(link._link_observed_refund) AS _link_observed_refund,
+                    MAX(link.link_operating_profit) AS link_operating_profit,
+                    MAX(link._link_observed_operating_profit) AS _link_observed_operating_profit,
+                    MAX(link.link_gross_profit) AS link_gross_profit,
+                    MAX(link._link_observed_gross_profit) AS _link_observed_gross_profit,'''
             if shop_id == 'default':
                 product_select += '''
                     MAX(paid.paid_detail_rows) AS paid_detail_rows,
@@ -157,7 +163,13 @@ class PromotionRepo:
                                COUNT(*) AS expected_rows, COUNT(payment_amount) AS observed_payment,
                                COUNT(CASE WHEN payment_amount IS NOT NULL AND refund_amount IS NOT NULL THEN 1 END) AS observed_net,
                                SUM(payment_amount) AS link_gsv,
-                               SUM(payment_amount - refund_amount) AS link_net_sales
+                               SUM(payment_amount - refund_amount) AS link_net_sales,
+                               SUM(refund_amount) AS link_refund_amount,
+                               COUNT(refund_amount) AS _link_observed_refund,
+                               SUM(operating_profit) AS link_operating_profit,
+                               COUNT(operating_profit) AS _link_observed_operating_profit,
+                               SUM(gross_profit) AS link_gross_profit,
+                               COUNT(gross_profit) AS _link_observed_gross_profit
                         FROM daily_data
                         WHERE shop_id = ? AND date BETWEEN ? AND ?
                         GROUP BY product_id

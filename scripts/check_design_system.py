@@ -87,6 +87,8 @@ LAYOUT_ELEMENT_PREFIXES: tuple[str, ...] = (
     "ui-page-header__", "ui-panel__", "ui-metric-card__", "ui-table-toolbar__",
     "ui-filter-toolbar__", "ui-context-bar__", "ui-empty-state__",
     "ui-metric-grid__", "ui-table-wrap__",
+    # 两级分组表头（TmallUI.table 工厂输出，见 ui-components.js table()）
+    "ui-data-table__",
 )
 
 # 历史违规基线：每页允许手写的复合组件类数量。只允许下降，不允许上升。

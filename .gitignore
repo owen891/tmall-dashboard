@@ -87,6 +87,13 @@ cdp_cookie*
 # Local agent and visual review artifacts
 .zcode/
 .tmp-*
+# 下划线变体曾漏网：上面的 .tmp-* 只匹配连字符，实测根目录仍堆着 42 个
+# .tmp_*.py / _probe_flow*.py 探测脚本，一直在 git status 里冒出来。
+.tmp_*
+.tmp_*/
+_probe_*.py
+_pkg/
+_stage/
 .superpowers/
 .planning/
 .impeccable/
@@ -213,3 +220,4 @@ pelican-*.html
 /tests/test_standard_reference_sync.py
 /scripts/import_snapshot_bi_daily.py
 /scripts/import_snapshot_bi_overview.py
+.gate-profiles/

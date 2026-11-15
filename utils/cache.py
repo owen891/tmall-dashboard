@@ -65,11 +65,15 @@ def bump_mutation_generation(connection=None):
         conn.commit()
 
 
-def read_mutation_generation():
-    """读取当前 generation。读到任何错误都返回 None（调用方退回不缓存/短 TTL）。"""
+def read_mutation_generation(db_path=None):
+    """读取当前 generation。读到任何错误都返回 None（调用方退回不缓存/短 TTL）。
+
+    db_path 必须与调用方读数的库一致：generation 是库内状态，跨库读会拿到
+    别的库的代数，缓存键不变化就会吃到陈旧结果。
+    """
     try:
         from db import get_db
-        with get_db() as conn:
+        with get_db(db_path) as conn:
             row = conn.execute(
                 'SELECT generation FROM mutation_generation WHERE scope = ?',
                 (MUTATION_GENERATION_SCOPE,),

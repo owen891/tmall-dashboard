@@ -90,12 +90,19 @@
   function registerChart(instance) { if (instance) { chartInstances.add(instance); syncChartTheme(instance); } return instance; }
   new MutationObserver(() => chartInstances.forEach(syncChartTheme)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
+  // `YYYY-MM` 的真实月末（28~31）。写死 -31 在 30 天月是无效日期，后端 422。
+  function monthEndIso(period) {
+    const [year, month] = String(period || '').split('-').map(Number);
+    if (!year || !month || month < 1 || month > 12) return new Date().toISOString().slice(0, 10);
+    return `${period}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
+  }
+
   function range() {
     const rangeState = window.TmallDateRange?.getState?.() || {};
     const period = rangeState.endDate || rangeState.startDate || new Date().toISOString().slice(0, 10);
     return {
       start: rangeState.startDate || `${String(period).slice(0, 7)}-01`,
-      end: rangeState.endDate || `${String(period).slice(0, 7)}-31`,
+      end: rangeState.endDate || monthEndIso(String(period).slice(0, 7)),
     };
   }
 
@@ -348,14 +355,14 @@
     if (!body) return;
     const { start, end } = range();
     const query = new URLSearchParams({ start, end, group_by: 'campaign' });
-    body.innerHTML = '<tr><td colspan="9">加载中…</td></tr>';
+    body.innerHTML = '<tr><td colspan="12">加载中…</td></tr>';
     try {
       const response = await DemoApi.domainRequest(`/api/promotion?${query}`);
       state.campaignRows = Array.isArray(response.data?.rows) ? response.data.rows : [];
       fillCampaignFilters();
       renderCampaignTable();
     } catch (error) {
-      body.innerHTML = `<tr><td colspan="9">${esc(error.message || '计划数据加载失败')}</td></tr>`;
+      body.innerHTML = `<tr><td colspan="12">${esc(error.message || '计划数据加载失败')}</td></tr>`;
     }
   }
 
@@ -402,18 +409,21 @@
     const countBadge = $('[data-promotion-campaigns-count]');
     if (countBadge) countBadge.textContent = `${rows.length} 个计划`;
     if (!rows.length) {
-      body.innerHTML = '<tr><td colspan="9">当前筛选范围没有计划数据</td></tr>';
+      body.innerHTML = '<tr><td colspan="12">当前筛选范围没有计划数据</td></tr>';
       return;
     }
     body.innerHTML = rows.map((row, index) => `
       <tr class="promotion-campaign-row" data-campaign-id="${esc(row.campaign_id || '')}">
         <td class="t-clamp" title="${esc(row.campaign_name || row.campaign_id || '')}"><button type="button" class="promotion-campaign-toggle" aria-expanded="false" aria-controls="promotion-campaign-detail-${index}" data-campaign-toggle><strong>${esc(row.campaign_name || `计划 ${row.campaign_id || ''}`)}</strong> ${row.plan_type ? `<span class="plan-type-badge plan-type-badge--${esc(row.plan_type)}">${esc(row.plan_type)}</span>` : ''}</button></td>
         <td>${esc(row.channel || '--')}</td>
+        <td>${metric(row, 'impressions', 'number')}</td>
+        <td>${metric(row, 'clicks', 'number')}</td>
+        <td>${metric(row, 'ctr', 'percent')}</td>
         <td>${metric(row, 'ad_spend', 'money')}</td>
+        <td>${metric(row, 'cpc', 'money')}</td>
+        <td>${metric(row, 'cpm', 'money')}</td>
         <td>${metric(row, 'attributed_payment_amount', 'money')}</td>
         <td>${metric(row, 'roi', 'ratio')}</td>
-        <td>${metric(row, 'ctr', 'percent')}</td>
-        <td>${metric(row, 'cvr', 'percent')}</td>
         <td>${metric(row, 'cart_cost', 'money')}</td>
         <td>${metric(row, 'new_customer_cost', 'money')}</td>
       </tr>`).join('');
@@ -439,13 +449,13 @@
     const detailId = toggle?.getAttribute('aria-controls');
     if (detailId) detail.id = detailId;
     toggle?.setAttribute('aria-expanded', 'true');
-    detail.innerHTML = '<td colspan="9">正在加载计划明细…</td>';
+    detail.innerHTML = '<td colspan="12">正在加载计划明细…</td>';
     row.after(detail);
     const { start, end } = range();
     try {
       const response = await DemoApi.domainRequest(`/api/promotion/campaign-detail?${new URLSearchParams({ start, end, campaign_id: campaignId })}`);
       const products = Array.isArray(response.data?.products) ? response.data.products : [];
-      detail.innerHTML = `<td colspan="9">${products.length ? `<div class="promotion-campaign-products">${products.map((product) => `
+      detail.innerHTML = `<td colspan="12">${products.length ? `<div class="promotion-campaign-products">${products.map((product) => `
         <div class="promotion-campaign-product">
           ${product.image_url ? `<img src="${esc(product.image_url)}" alt="" loading="lazy">` : ''}
           <div class="promotion-campaign-product__meta">
@@ -454,7 +464,7 @@
           </div>
         </div>`).join('')}</div>` : '该计划没有关联商品映射'}</td>`;
     } catch (error) {
-      detail.innerHTML = `<td colspan="9">${esc(error.message || '计划明细加载失败')}</td>`;
+      detail.innerHTML = `<td colspan="12">${esc(error.message || '计划明细加载失败')}</td>`;
     }
   }
 
@@ -593,7 +603,12 @@
           return cell;
         } },
         { key: 'channel', label: '渠道', render: value => value || '--' },
+        // 智效引擎用语对齐：展现量/点击量/花费/平均点击花费/千次展现花费
+        { key: 'impressions', label: '展现量', numeric: true, render: (value, row) => metricElement(row, 'impressions', 'number') },
+        { key: 'clicks', label: '点击量', numeric: true, render: (value, row) => metricElement(row, 'clicks', 'number') },
         { key: 'ad_spend', label: '花费', numeric: true, render: (value, row) => metricElement(row, 'ad_spend', 'money') },
+        { key: 'cpc', label: '平均点击花费', numeric: true, render: (value, row) => metricElement(row, 'cpc', 'money') },
+        { key: 'cpm', label: '千次展现花费', numeric: true, render: (value, row) => metricElement(row, 'cpm', 'money') },
         { key: 'roi', label: 'ROI', numeric: true, render: (value, row) => metricElement(row, 'roi', 'ratio') },
         { key: 'cart_cost', label: '加购成本', numeric: true, render: (value, row) => metricElement(row, 'cart_cost', 'money') },
       ],

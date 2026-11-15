@@ -5,7 +5,7 @@ param(
     [string]$Start = '',
     [string]$End = '',
     [string]$DbPath = $(if ($env:TMALL_DB_PATH) { $env:TMALL_DB_PATH } else { '' }),
-    [int]$CdpPort = $(if ($env:TMALL_CDP_PORT) { [int]$env:TMALL_CDP_PORT } else { 9223 }),
+    [int]$CdpPort = $(if ($env:TMALL_CDP_PORT) { [int]$env:TMALL_CDP_PORT } else { 0 }),
     [string]$ResultFile = '',
     [string[]]$Sources = @()
 )
@@ -40,6 +40,28 @@ $LOG_DIR = if ($env:TMALL_LOG_DIR) { $env:TMALL_LOG_DIR } else { Join-Path $Proj
 $TIMEOUT_SECONDS = if ($env:TMALL_COLLECT_TIMEOUT_SECONDS) { [int]$env:TMALL_COLLECT_TIMEOUT_SECONDS } else { 600 }
 $env:TMALL_COLLECT_RUN_ID = $RunId
 $env:TMALL_SHOP_ID = $ShopId
+# 2026-11-03：采集浏览器切 ego 后 CDP 端口每次重启都变（--remote-debugging-port=0），
+# 不再有可写死的 9223。没显式指定端口时向 browser_runtime 要「当前活端点」。
+if ($CdpPort -le 0) {
+    $endpoint = Resolve-CollectorEndpoint -ProjectRoot $ProjectRoot -PythonPath $VENV_PYTHON
+    if ($endpoint.ok -eq $true -and $endpoint.port) {
+        $CdpPort = [int]$endpoint.port
+    } else {
+        # BI 采集走纯接口 + 本地会话库（bi_session_secure_store），会话过期会自行从
+        # ego lite 刷新，不需要 CDP 端点。只有浏览器相关源（sycm_* / wanxiangtai /
+        # bi_wide）才必须等浏览器就绪。
+        # 只放行确实不需要浏览器的 BI 源；bi_wide 等仍按原规则要求浏览器。
+        $browserFreeSources = @('bi_daily', 'bi_monthly')
+        $needsBrowser = @($Sources | Where-Object { $browserFreeSources -notcontains $_ })
+        if ($Sources.Count -gt 0 -and $needsBrowser.Count -eq 0) {
+            Write-Host "[WARN] 采集浏览器未就绪：$($endpoint.code)；本次只采 BI，走纯接口会话，继续。" -ForegroundColor Yellow
+            $CdpPort = 0
+        } else {
+            Write-Host "[ERROR] 采集浏览器未就绪：$($endpoint.code)（先用 boot-collector.ps1 拉起 ego）" -ForegroundColor Red
+            exit 21
+        }
+    }
+}
 $env:TMALL_CDP_PORT = [string]$CdpPort
 if ($DbPath) { $env:TMALL_DB_PATH = (Resolve-Path -LiteralPath $DbPath -ErrorAction Stop).Path }
 
@@ -86,6 +108,46 @@ if (Test-CollectLockBusy) {
 }
 ('{"pid": ' + $PID + ', "started_at": "' + (Get-Date -Format o) + '"}') | Set-Content -LiteralPath $CollectLockPath -Encoding UTF8
 # ==================== 互斥锁已获取 ====================
+
+# ==================== 浏览器租约（跨项目互斥，2026-11-03 补） ====================
+# daily_collect_all.ps1 已经持有租约，并通过 TMALL_BROWSER_LEASE_TOKEN 透传下来，这里不重复抢
+# （同一 profile 重复 acquire 会把自己判成 LEASE_BUSY 而让行）。而「直接跑本脚本补历史」
+# 这条路径以前完全绕过租约，会和主图视频上传 / tmallshangjia / BI采集 抢同一个 profile。
+# 拿不到租约不是失败：落一份痕迹后跳过，退出码仍为 0。
+# 注意：Write-Log 函数要到下面才定义，这里只能用 Write-Output。
+$leaseToken = if ($env:TMALL_BROWSER_LEASE_TOKEN) { $env:TMALL_BROWSER_LEASE_TOKEN } else { '' }
+$ownLease = $false
+if (-not $leaseToken) {
+    $leaseWait = if ($env:TMALL_BROWSER_LEASE_WAIT) { [int]$env:TMALL_BROWSER_LEASE_WAIT } else { 300 }
+    try {
+        . (Join-Path $PSScriptRoot 'browser_lease.ps1')
+        $lease = Enter-BrowserLease -Python $VENV_PYTHON -ProjectRoot $ProjectRoot `
+            -Owner 'tmall-dashboard:run' -Purpose 'collect' -TtlSeconds 7200 -WaitSeconds $leaseWait
+        if ($lease.Ok) {
+            $leaseToken = $lease.Token
+            $ownLease = $true
+            Write-Output "浏览器租约: 已获得（tmall-dashboard:run）"
+        } else {
+            $holderText = if ($lease.Holder) { "$($lease.Holder.owner)/$($lease.Holder.purpose) pid=$($lease.Holder.pid)" } else { "$($lease.Code)" }
+            Write-Output "WARN: 浏览器租约被占用（$holderText），本次让行（未采集任何数据）"
+            try {
+                $yieldPath = Join-Path $LOG_DIR ('collect-yield-{0}.json' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+                [ordered]@{
+                    chain = 'run_daily_collect'; reason = 'browser_lease_busy'
+                    code = "$($lease.Code)"; owner = "$($lease.Owner)"
+                    holder = $holderText; waited_seconds = $leaseWait
+                    generated_at = (Get-Date).ToString('o')
+                } | ConvertTo-Json | Set-Content -LiteralPath $yieldPath -Encoding UTF8
+            } catch {
+                Write-Output "WARN: 无法写入让行标记: $($_.Exception.Message)"
+            }
+            Release-CollectLock
+            exit 0
+        }
+    } catch {
+        Write-Output "WARN: 浏览器租约不可用，按无租约继续: $($_.Exception.Message)"
+    }
+}
 
 
 if (-not (Test-Path -LiteralPath $VENV_PYTHON)) { throw "采集 Python 不存在: $VENV_PYTHON" }
@@ -187,6 +249,34 @@ Write-Log "日志文件: $logFile"
 $successCount = 0
 $failCount = 0
 
+# 请求的来源名里如果有注册表不认识的键，必须显式记成失败。
+# 修复前：$Sources 里打错一个字，那个名字永远不会命中 $COLLECTORS 里的任何采集器，
+# 于是它既不出现在结果文件里、也不影响退出码 —— 表现为「采了、成功了、就是没数据」。
+# 现在批定义外置在 scripts/collect_batches.json，拼错在 collect_batches.py --validate
+# 就能查出来；这里兜住 catchup 动态传入的源名与手工调用的笔误。
+$knownSourceKeys = @()
+foreach ($collector in $COLLECTORS) {
+    $rawKey = $collector.Script.Replace('.py', '')
+    $knownSourceKeys += $rawKey
+    if ($sourceAliases.ContainsKey($rawKey)) { $knownSourceKeys += $sourceAliases[$rawKey] }
+}
+foreach ($alias in @($sourceAliases.Keys)) { $knownSourceKeys += $alias }
+$knownSourceKeys = @($knownSourceKeys | Sort-Object -Unique)
+$unknownSources = @(
+    $Sources |
+        ForEach-Object { $_.Replace('.py', '') } |
+        Where-Object { $knownSourceKeys -notcontains $_ } |
+        Sort-Object -Unique
+)
+if ($unknownSources.Count -gt 0) {
+    foreach ($unknown in $unknownSources) {
+        Write-Log "  ✗ 未知来源: $unknown（不在采集器注册表里）"
+        Add-CollectSourceResult -Result $runResult -Source $unknown `
+            -Outcome 'failed' -ExitCode 1 -Reason 'unknown_source' `
+            -Detail "不在 run_daily_collect.ps1 的 `$COLLECTORS 里"
+    }
+}
+
 foreach ($collector in $COLLECTORS) {
     $name = $collector.Name
     $script = $collector.Script
@@ -239,6 +329,9 @@ foreach ($collector in $COLLECTORS) {
             -RedirectStandardOutput $stdoutPath `
             -RedirectStandardError $stderrPath `
             -ErrorAction Stop
+        # 必须在进程还活着时取一次 Handle：PowerShell 5.1 + Start-Process -PassThru
+        # 在进程退出后再读 ExitCode 会得到 null（11-07 实测，采集成功被判失败）。
+        try { $null = $process.Handle } catch { }
 
         if (-not $process.WaitForExit($TIMEOUT_SECONDS * 1000)) {
             Write-Log "  ✗ $name 超时（$TIMEOUT_SECONDS 秒），终止进程" 
@@ -257,6 +350,20 @@ foreach ($collector in $COLLECTORS) {
                 -Outcome 'failed' -ExitCode 124 -Reason 'timeout' `
                 -Detail "timeout_seconds=$TIMEOUT_SECONDS" -StartedAt $startedAt `
                 -DurationSeconds ((Get-Date) - $startedAt).TotalSeconds
+            # 超时同样要进 collector_runs，否则看板看不到这个源「跑过但超时」。
+            $recordRunScriptTimeout = Join-Path $PSScriptRoot 'record_run.py'
+            if (Test-Path -LiteralPath $recordRunScriptTimeout) {
+                try {
+                    & $VENV_PYTHON @($recordRunScriptTimeout, '--source', $collector.Script,
+                        '--status', 'timed_out', '--run-id', $RunId, '--shop-id', $ShopId,
+                        '--start', $(if ($Start) { $Start } else { '' }),
+                        '--end', $(if ($End) { $End } else { $Start }),
+                        '--detail', "timeout_seconds=$TIMEOUT_SECONDS", '--quiet') 2>&1 |
+                        ForEach-Object { Write-Log "  [run-record] $_" }
+                } catch {
+                    Write-Log "  ⚠ $name collector_runs 记录失败（不影响采集结论）: $($_.Exception.Message)" 'WARN'
+                }
+            }
             continue
         }
 
@@ -280,13 +387,61 @@ foreach ($collector in $COLLECTORS) {
             Remove-Item $stderrPath -Force -ErrorAction SilentlyContinue
         }
 
-        $sourceSucceeded = ($process.ExitCode -eq 0)
+        # Start-Process -PassThru + WaitForExit(ms) 在 Windows PowerShell 5.1 下
+        # ExitCode 仍可能为 null（只看 WaitForExit 的返回值不够）。必须先取 Handle，
+        # 再调一次无参 WaitForExit，否则成功的采集会被判成失败：
+        # 2026-11-07 21:56 万相台 RESULT_JSON status=succeeded 却被记成 failed。
+        if ($null -eq $process.ExitCode) {
+            try { $null = $process.Handle } catch { }
+            try { $process.WaitForExit() } catch { }
+        }
+        $exitCode = $process.ExitCode
+        if ($null -eq $exitCode) {
+            # 第三层兜底：拿不到退出码时，退回采集器自己输出的 RESULT_JSON。
+            # 只看 status 字段，避免正文里偶然出现 "succeeded" 字样造成误判。
+            if ($stdout -match '"status":\s*"succeeded"') {
+                Write-Log "  [warn] 读不到退出码，按 RESULT_JSON status=succeeded 判成功" 'WARN'
+                $exitCode = 0
+            }
+        }
+        $sourceSucceeded = ($exitCode -eq 0)
         if ($sourceSucceeded) {
             Write-Log "  ✓ $name 采集成功"
             $successCount++
         } else {
-            Write-Log "  ✗ $name 采集失败，退出码: $($process.ExitCode)"
+            Write-Log "  ✗ $name 采集失败，退出码: $(if ($null -eq $exitCode) { 'null' } else { $exitCode })"
             $failCount++
+        }
+
+        # 把这一源的运行结果写进 collector_runs（2026-10-29 补）。
+        # 修复前全链只有 API 链会写这张表，脚本主链从不写：实测 collector_runs
+        # 最新一条停在 2026-10-18，而 10-29 的采集是正常的。后果是 /api/collect/health
+        # 与看板拿两周前的旧失败当当前状态（显示 degraded、连续失败 6 次），
+        # 同时 check_collect_gaps 报告近 7 日无缺口 —— 两边长期矛盾，真告警被假警淹没。
+        # 记录失败绝不影响采集结论，只降级为 WARN。
+        $recordRunScript = Join-Path $PSScriptRoot 'record_run.py'
+        if (Test-Path -LiteralPath $recordRunScript) {
+            try {
+                $recordStatus = if ($sourceSucceeded) { 'succeeded' } else { 'failed' }
+                $recordArgs = @(
+                    $recordRunScript,
+                    '--source', $collector.Script,
+                    '--status', $recordStatus,
+                    '--run-id', $RunId,
+                    '--shop-id', $ShopId,
+                    '--start', $(if ($Start) { $Start } else { '' }),
+                    '--end', $(if ($End) { $End } else { $Start }),
+                    '--quiet'
+                )
+                if (-not $sourceSucceeded) {
+                    $recordArgs += @('--detail', "exit_code=$exitCode")
+                }
+                & $VENV_PYTHON @recordArgs 2>&1 | ForEach-Object { Write-Log "  [run-record] $_" }
+            } catch {
+                Write-Log "  ⚠ $name collector_runs 记录失败（不影响采集结论）: $($_.Exception.Message)" 'WARN'
+            }
+        } else {
+            Write-Log "  ⚠ 缺少 record_run.py，本源的运行不会进 collector_runs" 'WARN'
         }
 
         # 结果记录与「采集是否成功」严格分离：记录动作自身出错只降级为 WARN，
@@ -299,14 +454,14 @@ foreach ($collector in $COLLECTORS) {
                 source = $collectorKey
                 name = $name
                 status = if ($sourceSucceeded) { 'succeeded' } else { 'failed' }
-                exit_code = $process.ExitCode
+                exit_code = $exitCode
                 started_at = $startedAt.ToString('o')
                 finished_at = $finishedAt.ToString('o')
                 duration_seconds = [math]::Round(($finishedAt - $startedAt).TotalSeconds, 2)
             }
             Add-CollectSourceResult -Result $runResult -Source $collectorKey `
                 -Outcome $(if ($sourceSucceeded) { 'succeeded' } else { 'failed' }) `
-                -ExitCode $process.ExitCode `
+                -ExitCode $exitCode `
                 -Reason $(if ($sourceSucceeded) { '' } else { 'nonzero_exit' }) `
                 -StartedAt $startedAt -DurationSeconds ($finishedAt - $startedAt).TotalSeconds
         } catch {
@@ -318,6 +473,21 @@ foreach ($collector in $COLLECTORS) {
         $resultRows += [ordered]@{ source = $collectorKey; name = $name; status = 'error'; exit_code = 1; error = $_.Exception.Message }
         Add-CollectSourceResult -Result $runResult -Source $collectorKey `
             -Outcome 'failed' -ExitCode 1 -Reason 'exception' -Detail $_.Exception.Message
+        # 进程都没起来（异常）同样要进 collector_runs，否则这个源在状态页上会
+        # 显示成「昨天还成功」，掩盖今天实际没跑。
+        $recordRunScriptError = Join-Path $PSScriptRoot 'record_run.py'
+        if (Test-Path -LiteralPath $recordRunScriptError) {
+            try {
+                & $VENV_PYTHON @($recordRunScriptError, '--source', $collector.Script,
+                    '--status', 'error', '--run-id', $RunId, '--shop-id', $ShopId,
+                    '--start', $(if ($Start) { $Start } else { '' }),
+                    '--end', $(if ($End) { $End } else { $Start }),
+                    '--detail', $_.Exception.Message, '--quiet') 2>&1 |
+                    ForEach-Object { Write-Log "  [run-record] $_" }
+            } catch {
+                Write-Log "  ⚠ $name collector_runs 记录失败（不影响采集结论）: $($_.Exception.Message)" 'WARN'
+            }
+        }
     }
 
     # 采集间隔5秒，避免请求过快
@@ -357,7 +527,11 @@ Get-ChildItem -Path $LOG_DIR -Filter "collect-*.log" | Where-Object {
     $_.LastWriteTime -lt (Get-Date).AddDays(-7)
 } | Remove-Item -Force -ErrorAction SilentlyContinue
 
+
 Release-CollectLock
+if ($ownLease -and $leaseToken) {
+    try { Exit-BrowserLease -Python $VENV_PYTHON -ProjectRoot $ProjectRoot -Token $leaseToken | Out-Null } catch {}
+}
 # 退出码只承载「进程间传播」：0 仅代表 succeeded；1 代表有失败。
 # 修复前是 exit $failCount，>255 会回绕成 0，把大批失败变成「成功」。
 if ($runResult['outcome'] -eq 'succeeded' -or $runResult['outcome'] -eq 'skipped') { exit 0 }

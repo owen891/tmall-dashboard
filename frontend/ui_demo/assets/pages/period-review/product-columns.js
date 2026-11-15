@@ -30,6 +30,10 @@
     // 根据榜单的定义来定义展示字段」），共用同一份列定义；
     // 开关结果写进 localStorage，跨会话保留。
     const PRODUCT_COLUMN_KEY = 'dashboard.periodReviewProductColumns';
+    // 列配置结构版本：v2 起存 {v, keys} 并支持「新增默认列自动补齐」。
+    // 用户 2026-10-28：「付费单品 TOP10 字段不全」——列定义加了、但旧的 localStorage
+    // 配置里没有这些键，界面照旧不显示。加版本号才能把新列迁移进已有配置。
+    const PRODUCT_COLUMN_VERSION = 2;
 
     // 列定义。group: 字段设置里的分组；boards scope 同 BOARDS；
     // fixed: 不可关（商品标题列，整行只剩数字就无法定位商品）。
@@ -56,9 +60,25 @@
       { key: 'profit_rate', label: '利润率', kind: 'percent', scope: 'both', group: 'profit', default: true },
       { key: 'gross_profit', label: '毛利', kind: 'money', scope: 'both', group: 'profit', default: false },
       { key: 'product_cost', label: '货品成本', kind: 'money', scope: 'both', group: 'profit', default: false },
-      // —— 推广（XMind：推广费 / 费比；费比=花费÷GSV，与概览口径一致）
+      // —— 推广（XMind：推广费 / 净费比；净费比=花费÷净销售额，与概览汇总表同口径）
       { key: 'ad_spend', label: '推广花费', kind: 'money', scope: 'both', group: 'ads', default: false },
-      { key: 'ad_ratio', label: '费比', kind: 'percent', scope: 'both', group: 'ads', default: false },
+      { key: 'net_expense_ratio', label: '净费比', kind: 'percent', scope: 'both', group: 'ads', default: false },
+      // —— 推广效率（单品口径）。用户 2026-10-28：「付费单品 TOP10 字段不全啊，
+      // 单品的总投产 直接投产 引导潜客占比 加购成本 拉新成本 付费新客占比等字段都没有」。
+      // 全部来自推广事实表（promotion_daily_facts / promotion_lead_daily），
+      // 后端字段以 promo_ 前缀区分于店铺级同名指标；基线字段是 prev_promo_ / yoy_promo_，
+      // 与 baselineOf 的 `${prefix}_${key}` 拼法正好对上。
+      // 数据缺口是数据事实不是 bug：promotion_lead_daily 只有 2026-10-04~10-20 的窗口，
+      // promotion_daily_facts 在 2025-10~2026-03 断档，所以引导潜客占比与同比行会留空。
+      { key: 'promo_roi', label: '总投产', kind: 'decimal', scope: 'both', group: 'ads', default: false, reason: '本期无推广数据' },
+      { key: 'promo_direct_roi', label: '直接投产', kind: 'decimal', scope: 'both', group: 'ads', default: false, reason: '本期无推广数据' },
+      { key: 'promo_lead_potential_rate', label: '引导潜客占比', kind: 'percent', scope: 'both', group: 'ads', default: false, reason: '本期无潜客数据' },
+      { key: 'promo_cart_cost', label: '加购成本', kind: 'money', scope: 'both', group: 'ads', default: false, reason: '本期无加购数据' },
+      { key: 'promo_new_cost', label: '拉新成本', kind: 'money', scope: 'both', group: 'ads', default: false, reason: '本期无新客数据' },
+      { key: 'promo_new_buyer_share', label: '付费新客占比', kind: 'percent', scope: 'both', group: 'ads', default: false, reason: '本期无新客数据' },
+      { key: 'promo_cart_rate', label: '推广加购率', kind: 'percent', scope: 'both', group: 'ads', default: false, reason: '本期无点击数据' },
+      { key: 'promo_lead_visitors', label: '引导进店访客', kind: 'number', scope: 'both', group: 'ads', default: false, reason: '本期无潜客数据' },
+      { key: 'promo_lead_potential', label: '引导潜客人数', kind: 'number', scope: 'both', group: 'ads', default: false, reason: '本期无潜客数据' },
       // —— 环比变化（下滑榜定位跌在哪里）
       // 4-3：极性统一走 MetricPolarity。polarityKey 声明「这列表达的是哪个指标的涨跌」——
       // 变化 / 变化比例都是销售额的派生列，极性跟随 gsv（越高越好）。
@@ -67,9 +87,28 @@
       // —— 其他
       { key: 'refund_rate', label: '退款率', kind: 'percent', scope: 'both', group: 'other', default: false },
       { key: 'tags', label: '商品标签', kind: 'text', scope: 'both', group: 'other', default: false },
+      // —— 同比（去年同周期）变化：同比下滑榜专用。
+      // 与 delta/change_rate 严格分开：那两列是环比基线，混用会把同比读成环比。
+      { key: 'yoy_gsv', label: '去年同期销售额', kind: 'money', scope: 'yoy', group: 'yoy', default: true, reason: '去年无可比数据' },
+      { key: 'yoy_delta', label: '同比变化', kind: 'money', scope: 'yoy', group: 'yoy', default: true, signed: true, polarityKey: 'gsv', reason: '去年无可比数据' },
+      { key: 'yoy_change_rate', label: '同比变化比例', kind: 'percent', scope: 'yoy', group: 'yoy', default: true, polarityKey: 'gsv', reason: '去年无可比数据' },
+      // —— 同比下滑归因：销售额 = 访客 × 转化率 × 客单价。
+      // 「变多少」和「为什么变」分开：rate 是乘数自身的变化率，impact 是这个乘数
+      // 对销售额的贡献金额（三项之和 == 同比变化额）。只看 rate 会误判——转化率
+      // 掉 5% 可能比访客掉 20% 更伤钱，必须看 impact 才能排优先级。
+      { key: 'yoy_visitors_change', label: '访客同比', kind: 'percent', scope: 'yoy', group: 'drivers', default: true, polarityKey: 'visitors', reason: '去年无访客数据' },
+      { key: 'yoy_visitors_impact', label: '访客影响额', kind: 'money', scope: 'yoy', group: 'drivers', default: true, signed: true, polarityKey: 'gsv', reason: '去年无访客数据' },
+      { key: 'yoy_conversion_change', label: '转化率同比', kind: 'percent', scope: 'yoy', group: 'drivers', default: true, polarityKey: 'conversion', reason: '去年无转化数据' },
+      { key: 'yoy_conversion_impact', label: '转化影响额', kind: 'money', scope: 'yoy', group: 'drivers', default: true, signed: true, polarityKey: 'gsv', reason: '去年无转化数据' },
+      { key: 'yoy_aov_change', label: '客单价同比', kind: 'percent', scope: 'yoy', group: 'drivers', default: true, polarityKey: 'aov', reason: '去年无客单价数据' },
+      { key: 'yoy_aov_impact', label: '客单价影响额', kind: 'money', scope: 'yoy', group: 'drivers', default: true, signed: true, polarityKey: 'gsv', reason: '去年无客单价数据' },
+      // 主因：后端在三个乘数里挑对销售额负贡献最大的那个，直接给中文标签。
+      { key: 'yoy_primary_driver', label: '主要拖累项', kind: 'text', scope: 'yoy', group: 'drivers', default: true },
+      // 下滑原因：一句话说明哪个指标跌了多少、少卖多少钱，回答「为啥下滑」。
+      { key: 'decline_reason', label: '下滑原因', kind: 'reason', scope: 'yoy', group: 'drivers', default: true },
       // 异常线索：下滑榜专属固定列，直接展示后端 anomaly_tags（最多 3 个），
-      // 不用逐条打开诊断弹窗就知道是流量/转化/退款问题。
-      { key: 'anomaly_tags', label: '异常线索', kind: 'anomaly', scope: 'delta', group: 'other', fixed: true },
+      // 不用逐条打开诊断弹窗就知道是流量/转化/退款问题。同比榜同一诉求，共用一列。
+      { key: 'anomaly_tags', label: '异常线索', kind: 'anomaly', scope: ['delta', 'yoy'], group: 'other', fixed: true },
     ];
 
     const COLUMN_GROUPS = [
@@ -79,6 +118,8 @@
       { label: '利润', keys: 'profit' },
       { label: '推广', keys: 'ads' },
       { label: '环比变化', keys: 'delta' },
+      { label: '同比变化', keys: 'yoy' },
+      { label: '同比归因', keys: 'drivers' },
       { label: '其他', keys: 'other' },
     ];
 
@@ -88,10 +129,10 @@
     const BOARDS = [
       {
         key: 'top', label: '净销售额 TOP10', withDelta: false, scope: 'top',
-        // 字段集对齐 XMind「净销售 TOP10」：GSV/退款率/净利润/推广费/费比/访客/转化/件数/客单价。
+        // 字段集对齐 XMind「净销售 TOP10」：GSV/退款率/净利润/推广费/净费比/访客/转化/件数/客单价。
         defaults: {
           product_id: true, title: true, gsv: true, net_sales: true, share_of_gsv: true,
-          refund_rate: true, operating_profit: true, profit_rate: true, ad_spend: true, ad_ratio: true,
+          refund_rate: true, operating_profit: true, profit_rate: true, ad_spend: true, net_expense_ratio: true,
           visitors: true, conversion: true, payment_qty: true, aov: true,
         },
       },
@@ -100,8 +141,30 @@
         defaults: { product_id: true, title: true, prev_gsv: true, gsv: true, delta: true, change_rate: true, operating_profit: true, profit_rate: true },
       },
       {
+        // 同比下滑榜：与环比下滑榜并列存在。榜单独占一套字段，避免两榜共用
+        // localStorage 配置——环比列在同比榜上没有任何意义。
+        key: 'decline_yoy', label: '同比下滑榜', withDelta: false, scope: 'yoy',
+        defaults: {
+          product_id: true, title: true, yoy_gsv: true, gsv: true, yoy_delta: true, yoy_change_rate: true,
+          // 归因列默认全开：「跌多少」和「为什么跌」必须同时出现，否则榜单只能
+          // 告诉人哪个商品掉了，回答不了用户问的「哪个数据指标下滑的」。
+          yoy_visitors_change: true, yoy_visitors_impact: true,
+          yoy_conversion_change: true, yoy_conversion_impact: true,
+          yoy_aov_change: true, yoy_aov_impact: true,
+          yoy_primary_driver: true, decline_reason: true,
+          operating_profit: true, profit_rate: true,
+        },
+      },
+      {
         key: 'paid', label: '付费榜', withDelta: false, scope: 'both',
-        defaults: { product_id: true, title: true, gsv: true, ad_spend: true, ad_ratio: true, operating_profit: true, profit_rate: true, refund_rate: true },
+        // 付费榜默认带全套推广效率字段：这一榜的全部意义就是「这个单品投放划不划算」，
+        // 只给花费和净费比，回答不了「投产多少、拉新多少钱一个人、有没有带来潜客」。
+        defaults: {
+          product_id: true, title: true, gsv: true, ad_spend: true, net_expense_ratio: true,
+          promo_roi: true, promo_direct_roi: true, promo_lead_potential_rate: true,
+          promo_cart_cost: true, promo_new_cost: true, promo_new_buyer_share: true,
+          operating_profit: true, profit_rate: true, refund_rate: true,
+        },
       },
       {
         key: 'profit', label: '盈利榜', withDelta: false, scope: 'both',
@@ -109,7 +172,12 @@
       },
       {
         key: 'loss', label: '亏损榜', withDelta: false, scope: 'both',
-        defaults: { product_id: true, title: true, gsv: true, ad_spend: true, ad_ratio: true, operating_profit: true, profit_rate: true, refund_rate: true },
+        // 亏损榜同样需要推广效率：亏钱往往就是投产倒挂 / 加购与拉新成本过高。
+        defaults: {
+          product_id: true, title: true, gsv: true, ad_spend: true, net_expense_ratio: true,
+          promo_roi: true, promo_direct_roi: true, promo_cart_cost: true, promo_new_cost: true,
+          operating_profit: true, profit_rate: true, refund_rate: true,
+        },
       },
       {
         key: 'new', label: '新品榜（净销）', withDelta: false, scope: 'both',
@@ -117,7 +185,13 @@
       },
       {
         key: 'new_paid', label: '新品榜（付费）', withDelta: false, scope: 'both',
-        defaults: { product_id: true, title: true, gsv: true, ad_spend: true, conversion: true, operating_profit: true },
+        // 新品付费榜看两件事：打法能不能延续（投产）、拉新是否健康（新客占比）。
+        defaults: {
+          product_id: true, title: true, gsv: true, ad_spend: true, conversion: true,
+          promo_roi: true, promo_direct_roi: true, promo_new_cost: true,
+          promo_new_buyer_share: true, promo_lead_potential_rate: true,
+          operating_profit: true,
+        },
       },
     ];
 
@@ -127,10 +201,15 @@
       return BOARDS.find((item) => item.key === boardKey) || BOARDS[0];
     }
 
-    /** 某榜可用的列（scope 匹配），供字段设置对话框分组展示。 */
+    /** 某榜可用的列（scope 匹配），供字段设置对话框分组展示。
+     *  scope 允许写成数组，便于一列服务多个榜（如异常线索同属环比/同比下滑榜）。 */
     function boardColumns(boardKey) {
       const board = boardOf(boardKey);
-      return PRODUCT_COLUMNS.filter((col) => col.scope === 'both' || col.scope === board.scope);
+      const boardScope = Array.isArray(board.scope) ? board.scope : [board.scope];
+      return PRODUCT_COLUMNS.filter((col) => {
+        const colScope = Array.isArray(col.scope) ? col.scope : [col.scope];
+        return colScope.includes('both') || colScope.some((item) => boardScope.includes(item));
+      });
     }
 
     function defaultProductColumns(boardKey) {
@@ -146,9 +225,20 @@
         const raw = localStorage.getItem(`${PRODUCT_COLUMN_KEY}.${boardKey}`);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            // 只保留仍然存在的列，避免旧版本存下的键变成幽灵列。
-            return new Set(parsed.filter((key) => PRODUCT_COLUMNS.some((col) => col.key === key)));
+          // v1 存的是纯数组；v2 起存 {v, keys}。旧配置照旧读，只补新增的默认列。
+          const stored = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.keys) ? parsed.keys : null);
+          const storedVersion = Array.isArray(parsed) || !parsed ? 1 : Number(parsed.v) || 1;
+          if (stored) {
+            const alive = new Set(stored.filter((key) => PRODUCT_COLUMNS.some((col) => col.key === key)));
+            // 新增字段要能出现在已保存过配置的榜上，否则老用户永远看不到新列
+            // （localStorage 里没有这个 key，白光靠 defaults 也补不进去）。
+            // 只补「默认开启且属于该榜」的新列，用户主动关掉的旧列不会被重新打开。
+            defaultProductColumns(boardKey).forEach((key) => {
+              if (!stored.includes(key)) alive.add(key);
+            });
+            // 迁移一次，避免每次读都重算；写回后 storedVersion 就与当前一致。
+            if (storedVersion !== PRODUCT_COLUMN_VERSION) storeProductColumns(boardKey, alive);
+            return alive;
           }
         }
       } catch (_) { /* localStorage 不可用时退回默认列 */ }
@@ -156,7 +246,10 @@
     }
 
     function storeProductColumns(boardKey, keys) {
-      try { localStorage.setItem(`${PRODUCT_COLUMN_KEY}.${boardKey}`, JSON.stringify(Array.from(keys))); } catch (_) { /* 忽略写入失败 */ }
+      try {
+        localStorage.setItem(`${PRODUCT_COLUMN_KEY}.${boardKey}`,
+          JSON.stringify({ v: PRODUCT_COLUMN_VERSION, keys: Array.from(keys) }));
+      } catch (_) { /* 忽略写入失败 */ }
     }
 
     function productTableColumns(boardKey) {
@@ -171,6 +264,69 @@
       return columns;
     }
 
+    // ------------------------------------------- 榜单单元格的环比/同比小字
+    // 用户 2026-10-28：「所有商品榜单数据都没有同比环比的数据啊」。
+    // 后端 decorate 早就为每个指标同时下发了 prev_（环比基线）与 yoy_（去年同期），
+    // 但前端只在「下滑榜 / 同比下滑榜」把差值做成独立列，其余榜单一个数都没有——
+    // 于是「本期 2.7 万，上期多少、去年多少」在榜上完全读不出来。
+    // 做法与「本期汇总」表保持一致：值下面挂一行小字，不新增列、不加宽表格。
+    // 变化率一律由 现值 ÷ 基线 − 1 现算，基线缺失或为 0 时整行留白（不编百分比）。
+    const NO_DELTA_KEYS = new Set([
+      'delta', 'change_rate', 'yoy_delta', 'yoy_change_rate', 'share_of_gsv',
+    ]);
+
+    function hasDeltaLine(col) {
+      if (NO_DELTA_KEYS.has(col.key)) return false;
+      if (col.kind !== 'money' && col.kind !== 'number' && col.kind !== 'percent'
+        && col.kind !== 'decimal') return false;
+      if (col.key.endsWith('_change') || col.key.endsWith('_impact')) return false;
+      return true;
+    }
+
+    /** 该列在行上的两个基线值。后端字段名统一 prev_ / yoy_ 前缀，缺失即 undefined。 */
+    function baselineOf(row, col, prefix) {
+      const raw = row[`${prefix}_${col.key}`];
+      if (raw === null || raw === undefined || raw === '') return null;
+      const value = Number(raw);
+      return Number.isFinite(value) ? value : null;
+    }
+
+    /** 环比/同比两行小字；基线不可用时对应那行不出现。 */
+    function productDeltaLines(row, col) {
+      if (!hasDeltaLine(col)) return [];
+      const current = Number(row[col.key]);
+      if (row[col.key] === null || row[col.key] === undefined || !Number.isFinite(current)) return [];
+      const polarityKey = col.polarityKey || col.key;
+      const lines = [];
+      [['prev', '环比'], ['yoy', '同比']].forEach(([prefix, label]) => {
+        const baseline = baselineOf(row, col, prefix);
+        if (baseline === null || baseline === 0) return;
+        const change = Math.round(((current - baseline) / Math.abs(baseline)) * 1000) / 10;
+        const good = global.MetricPolarity
+          ? global.MetricPolarity.isGood(polarityKey, change)
+          : null;
+        lines.push({ label, change, good });
+      });
+      return lines;
+    }
+
+    function deltaLineNode(line) {
+      const cls = line.good === null || line.good === undefined
+        ? 'pr-cell-delta'
+        : `pr-cell-delta ${line.good ? 'is-up' : 'is-down'}`;
+      return h('span', { class: cls },
+        h('span', { class: 'pr-cell-delta__tag', text: line.label }),
+        h('span', { text: `${line.change > 0 ? '+' : ''}${line.change}%` }));
+    }
+
+    /** 值 + 变化率两行小字；没有可比基线时退回纯文本，保持单元格结构一致。 */
+    function stackContent(text, lines, valueClass) {
+      if (!lines.length) return text;
+      return h('div', { class: 'pr-cell-stack' },
+        h('span', { class: `pr-cell-value${valueClass ? ` ${valueClass}` : ''}`, text }),
+        h('div', { class: 'pr-cell-deltas' }, ...lines.map(deltaLineNode)));
+    }
+
     function productCellValue(row, col, withDelta) {
       if (col.kind === 'percent') {
         if (col.key === 'share_of_gsv') {
@@ -181,6 +337,13 @@
           const rate = declineRate(row);
           if (rate === null) return { text: '不可判断', cls: 'num' };
           return { text: `${(rate * 100).toFixed(2)}%`, cls: `num pr-delta ${MetricPolarity.deltaClass(col.polarityKey || col.key, rate)}` };
+        }
+        // 同比变化比例等自带极性声明的百分比列：有值才染色，缺失就是「不可判断」，
+        // 绝不拿环比值回填（同比榜上出现环比数字会直接被读错）。
+        if (col.polarityKey) {
+          const value = row[col.key];
+          if (value === null || value === undefined) return { text: col.reason || '不可判断', cls: 'num' };
+          return { text: safeMetric(value, 'percent'), cls: `num pr-delta ${MetricPolarity.deltaClass(col.polarityKey, Number(value))}` };
         }
         return { text: safeMetric(row[col.key], 'percent'), cls: 'num' };
       }
@@ -194,6 +357,11 @@
         const tags = (row.anomaly_tags || []).slice(0, 3);
         return { text: tags.length ? tags.join(' / ') : '无异常标签', cls: 'pr-table__anomaly' + (tags.length ? ' has-tags' : '') };
       }
+      // 下滑原因：长句子，走专用样式（允许折行），缺失显示原因而不是空白。
+      if (col.kind === 'reason') {
+        const text = row[col.key];
+        return { text: text || '未检出下滑驱动指标', cls: 'pr-table__reason' };
+      }
       const value = row[col.key];
       const signable = col.signed && value !== null && value !== undefined;
       return {
@@ -204,7 +372,7 @@
 
     // 所有可比较的数值列都支持数据条；商品标识、文本和异常标签不加。
     // 归一化只发生在当前榜单、当前字段内，不改变原始数值或排序。
-    const DATA_BAR_KINDS = new Set(['money', 'number', 'percent']);
+    const DATA_BAR_KINDS = new Set(['money', 'number', 'percent', 'decimal']);
 
     function isDataBarColumn(col) {
       return DATA_BAR_KINDS.has(col.kind);
@@ -262,15 +430,17 @@
     // 键与后端 _product_trend 周序列字段一一对应；prev_/share/anomaly 等派生列不在此列。
     const TRENDABLE_METRIC_KEYS = new Set([
       'gsv', 'net_sales', 'visitors', 'buyers', 'payment_qty', 'conversion',
-      'aov', 'refund_rate', 'ad_spend', 'ad_ratio', 'operating_profit', 'profit_rate',
+      'aov', 'refund_rate', 'ad_spend', 'net_expense_ratio', 'operating_profit', 'profit_rate',
     ]);
 
     // 问题/投放榜直接进入动作闭环；正向榜仍保留“趋势 + 查看诊断”的轻量操作。
-    const ACTION_BOARD_KEYS = new Set(['decline', 'loss', 'paid', 'new_paid']);
+    const ACTION_BOARD_KEYS = new Set(['decline', 'decline_yoy', 'loss', 'paid', 'new_paid']);
 
     function renderProductTable(rows, boardKey) {
       if (!rows || !rows.length) return null;
       const board = boardOf(boardKey);
+      // 同比榜的诊断弹窗要读去年同期字段，用诊断来源标记区分（不能靠 withDelta 猜）。
+      const diagnosisSource = board.key === 'decline_yoy' ? { yoy: true } : null;
       const enabledColumns = readProductColumns(board.key);
       const columns = productTableColumns(board.key);
       const barMeta = productDataBarMeta(rows, columns);
@@ -283,6 +453,8 @@
             && row[col.key] !== null && row[col.key] !== undefined;
           const metricValue = numericProductMetric(row, col);
           const bar = metricValue !== null ? barMeta.get(col.key) : null;
+          // 每个数值列都带环比/同比小字：榜单要能直接回答「比上期、比去年涨跌多少」。
+          const lines = productDeltaLines(row, col);
           let td;
           if (bar) {
             const ratio = Math.min(1, Math.abs(metricValue) / bar.max);
@@ -294,7 +466,9 @@
                   class: `pr-table__bar-fill${metricValue < 0 ? ' is-negative' : ''}`,
                   style: `left:${left}%;width:${width}%`,
                 })),
-              h('span', { class: 'pr-table__bar-value', text: cell.text }));
+              h('div', { class: 'pr-table__bar-value' }, stackContent(cell.text, lines)));
+          } else if (lines.length) {
+            td = h('td', { class: cell.cls + (clickable ? ' pr-cell-trend' : '') }, stackContent(cell.text, lines));
           } else {
             td = h('td', { class: cell.cls + (clickable ? ' pr-cell-trend' : ''), text: cell.text });
           }
@@ -343,12 +517,12 @@
               }),
               h('button', {
                 type: 'button', class: 'ui-button ui-button--ghost ui-button--compact', text: '查看诊断',
-                onclick: () => openProductDiagnosis(row, board.withDelta),
+                onclick: () => openProductDiagnosis(row, board.withDelta, diagnosisSource),
               }),
               ACTION_BOARD_KEYS.has(board.key) ? h('button', {
                 type: 'button', class: 'ui-button ui-button--ghost ui-button--compact', text: '创建动作',
                 title: '打开单品诊断并填写运营动作',
-                onclick: () => openProductDiagnosis(row, board.withDelta),
+                onclick: () => openProductDiagnosis(row, board.withDelta, diagnosisSource),
               }) : null));
             return tr;
           },

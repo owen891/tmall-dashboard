@@ -30,6 +30,11 @@ from services.period_context_metrics import _daily_scope
 
 # ---------------------------------------------------------------------------
 
+def _round_or_none(value, digits=2):
+    """四舍五入但保留 None。所有比率列都过这个，避免 None 被 round 成 0。"""
+    return None if value is None else round(value, digits)
+
+
 def _unlabeled_products_scope(conn, start, end, grain='day'):
     """统计本期有销售但未打品类标签的商品（数量 + 净销售额）。
 
@@ -251,6 +256,7 @@ def _promotion_items_block(conn, period, category_label=None, limit=20):
                            SUM(f.direct_payment_amount) AS direct_payment,
                            SUM(f.cart_adds) AS cart_adds,
                            SUM(f.new_buyers) AS new_buyers,
+                           SUM(f.payment_buyers) AS payment_buyers,
                            SUM(f.clicks) AS clicks
                     FROM promotion_daily_facts f
                     LEFT JOIN products p ON p.product_id = f.product_id
@@ -288,6 +294,7 @@ def _promotion_items_block(conn, period, category_label=None, limit=20):
                                       SUM(f.direct_payment_amount) AS direct_payment,
                                       SUM(f.cart_adds) AS cart_adds,
                                       SUM(f.new_buyers) AS new_buyers,
+                                      SUM(f.payment_buyers) AS payment_buyers,
                                       SUM(f.clicks) AS clicks
                                FROM promotion_creative_daily f
                                LEFT JOIN products p ON p.product_id = f.product_id
@@ -308,28 +315,82 @@ def _promotion_items_block(conn, period, category_label=None, limit=20):
         attribution = _campaign_attribution(conn, period, category_label, include_product_rows=True)
         campaign_rows = (attribution or {}).get('product_rows') or {}
 
-        def derived(row):
+        # 引导潜客占比：promotion_lead_daily（万相台 item_promotion，商品×日粒度）。
+        # 口径照抄 scripts/promo_review/build_data.py:735-739 ——
+        # potential_uv ÷ inshop_uv，区间聚合必须 SUM 分子 / SUM 分母重算，
+        # 不能对日比率取平均。单品口径不可相加（同一用户逛多商品重复计数），
+        # 因此这里只用于单个商品的占比，不做任何跨商品汇总。
+        lead_rows = {}   # pid -> {'inshop_uv','potential_uv'}
+        lead_available = bool(conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='promotion_lead_daily'"
+        ).fetchone())
+        if lead_available:
+            lead_sql = f'''SELECT l.product_id AS product_id,
+                                  SUM(l.inshop_uv) AS inshop_uv,
+                                  SUM(l.potential_uv) AS potential_uv
+                           FROM promotion_lead_daily l
+                           LEFT JOIN products p ON p.product_id = l.product_id
+                           WHERE l.date BETWEEN ? AND ?
+                             AND l.product_id IS NOT NULL AND l.product_id != ''
+                             {category_sql}
+                           GROUP BY l.product_id'''
+            for row in conn.execute(
+                lead_sql, [period['start'], period['end'], *category_params]
+            ).fetchall():
+                lead_rows[row['product_id']] = dict(row)
+
+        # 商品级净销售额：净费比的分母。promotion_* 事实表只有归因成交，没有净销售额，
+        # 必须从 daily_data 按商品取。区间聚合后再相除，不逐日算比率。
+        net_sales_map = {}
+        try:
+            ns_from, ns_where, ns_extra = _daily_scope(category_label)
+            for row in conn.execute(
+                f'''SELECT d.product_id AS product_id, SUM(d.net_sales) AS net_sales
+                    {ns_from}
+                    WHERE {ns_where}
+                    GROUP BY d.product_id''',
+                (period['start'], period['end'], *ns_extra),
+            ).fetchall():
+                net_sales_map[row['product_id']] = float(row['net_sales'] or 0)
+        except Exception:
+            _log.warning('product net_sales unavailable for net expense ratio', exc_info=True)
+
+        def derived(row, lead=None, net_sales=None):
             spend = row.get('ad_spend')
             pay = row.get('attributed_payment')
             direct = row.get('direct_payment')
             carts = row.get('cart_adds')
             new_buyers = row.get('new_buyers')
+            payment_buyers = row.get('payment_buyers')
             clicks = row.get('clicks')
             def div(numerator, denominator):
                 if numerator is None or denominator is None or denominator == 0:
                     return None
                 return float(numerator) / float(denominator)
+            lead = lead or {}
             return {
                 'ad_spend': float(spend) if spend is not None else None,
                 'attributed_payment': float(pay) if pay is not None else None,
                 'direct_payment': float(direct) if direct is not None else None,
                 'cart_adds': carts, 'new_buyers': new_buyers, 'clicks': clicks,
+                'payment_buyers': payment_buyers,
                 'roi': div(pay, spend),
                 'direct_roi': div(direct, spend),
-                'ad_ratio': div(spend, pay),       # 费比 = 花费 ÷ 归因成交
+                # 净费比 = 推广花费 ÷ 净销售额（全项目统一口径，见 README/口径注释）。
+                # 商品级净销售额来自 daily_data，不来自推广事实表。
+                'net_expense_ratio': div(spend, net_sales),
                 'cart_cost': div(spend, carts),    # 加购成本
                 'new_cost': div(spend, new_buyers),  # 拉新成本 = 花费 ÷ 成交新客
                 'cart_rate': div(carts, clicks),   # 加购率 = 加购 ÷ 点击
+                # 付费新客占比 = 成交新客 ÷ 付费成交买家数（推广口径下当期买家里
+                # 有多少是新客）。分子分母都来自同一渠道聚合行，不可跨渠道相加。
+                'new_buyer_share': div(new_buyers, payment_buyers),
+                # 引导潜客占比 = 引导访问潜客数 ÷ 入店访客数。
+                'lead_visitors': (int(lead['inshop_uv'])
+                                  if lead.get('inshop_uv') is not None else None),
+                'lead_potential': (int(lead['potential_uv'])
+                                   if lead.get('potential_uv') is not None else None),
+                'lead_potential_rate': div(lead.get('potential_uv'), lead.get('inshop_uv')),
             }
 
         top_ids = sorted(
@@ -344,7 +405,7 @@ def _promotion_items_block(conn, period, category_label=None, limit=20):
         def merge_rows(left, right):
             merged = dict(left)
             for key in ('ad_spend', 'attributed_payment', 'direct_payment',
-                        'cart_adds', 'new_buyers', 'clicks'):
+                        'cart_adds', 'new_buyers', 'payment_buyers', 'clicks'):
                 merged[key] = (left.get(key) or 0) + (right.get(key) or 0)
             return merged
 
@@ -382,7 +443,7 @@ def _promotion_items_block(conn, period, category_label=None, limit=20):
                 'product_id': pid,
                 'title': info.get('title') or pid,
                 'image_url': info.get('image_url') or '',
-                'totals': derived(totals_map[pid]),
+                'totals': derived(totals_map[pid], lead_rows.get(pid), net_sales_map.get(pid)),
                 'channels': channels_data,
                 'channel_sources': channel_sources,
             })
@@ -991,11 +1052,11 @@ def _anomalies_block(conn, period, current, prev, category_label=None):
             'detail': f'本期 {cur_ratio:.1%}，上期 {prev_ratio:.1%}（+{(cur_ratio - prev_ratio) * 100:.1f}pt）',
         })
 
-    cur_ratio_ad = current.get('ad_ratio')
-    prev_ratio_ad = prev.get('ad_ratio')
+    cur_ratio_ad = current.get('net_expense_ratio')
+    prev_ratio_ad = prev.get('net_expense_ratio')
     if cur_ratio_ad is not None and prev_ratio_ad is not None and cur_ratio_ad - prev_ratio_ad > 0.03:
         items.append({
-            'level': 'warning', 'label': '费比上升',
+            'level': 'warning', 'label': '净费比上升',
             'detail': f'本期 {cur_ratio_ad:.1%}，上期 {prev_ratio_ad:.1%}（+{(cur_ratio_ad - prev_ratio_ad) * 100:.1f}pt）',
         })
 
@@ -1071,6 +1132,74 @@ def _products_block(conn, period, category_label=None, compare_range=None):
 
     current = aggregate(period['start'], period['end'])
     previous = aggregate(baseline['start'], baseline['end']) if baseline else {}
+    # 去年同期：同比下滑榜独立于环比基线，基线由 resolve_period 给出（与 KPI 卡同源），
+    # 不受 compare 选择影响——环比选什么周期都不该改变「同比」这一列的含义。
+    yoy_range = period.get('yoy') or {}
+    yoy_baseline = (
+        aggregate(yoy_range['start'], yoy_range['end'])
+        if yoy_range.get('start') and yoy_range.get('end') else {}
+    )
+    # 单品推广派生字段（总投产 / 直接投产 / 加购成本 / 拉新成本 / 付费新客占比 /
+    # 引导潜客占比）：daily_data 只有花费与成交额，这几项只在推广事实表里。
+    # 口径照抄 _promotion_items_block：channel='全部' 且 grain='product' 是唯一
+    # 干净的商品级口径（其他粒度的 product_id 实际是计划 ID，对 products 命中 0%）。
+    # 每个区间各查一次再按 product_id 索引，绝不在商品循环里逐条查库。
+    def promo_aggregate(start, end):
+        if not start or not end:
+            return {}
+        try:
+            rows = conn.execute(
+                '''SELECT f.product_id AS product_id,
+                          SUM(f.ad_spend) AS ad_spend,
+                          SUM(f.attributed_payment_amount) AS attributed_payment,
+                          SUM(f.direct_payment_amount) AS direct_payment,
+                          SUM(f.cart_adds) AS cart_adds,
+                          SUM(f.new_buyers) AS new_buyers,
+                          SUM(f.payment_buyers) AS payment_buyers,
+                          SUM(f.clicks) AS clicks
+                   FROM promotion_daily_facts f
+                   WHERE f.date BETWEEN ? AND ? AND f.grain = 'product'
+                     AND f.channel = '全部'
+                     AND f.product_id IS NOT NULL AND f.product_id != ''
+                   GROUP BY f.product_id''',
+                (start, end),
+            ).fetchall()
+        except Exception:
+            _log.warning('promotion facts unavailable for product promo fields', exc_info=True)
+            return {}
+        return {row['product_id']: dict(row) for row in rows}
+
+    # 引导潜客占比：promotion_lead_daily（万相台 item_promotion，商品×日）。
+    # 区间必须 SUM 分子/SUM 分母后重算，不能对日比率取平均（口径同 _promotion_items_block）。
+    def lead_aggregate(start, end):
+        if not start or not end:
+            return {}
+        try:
+            rows = conn.execute(
+                '''SELECT l.product_id AS product_id,
+                          SUM(l.inshop_uv) AS inshop_uv,
+                          SUM(l.potential_uv) AS potential_uv
+                   FROM promotion_lead_daily l
+                   WHERE l.date BETWEEN ? AND ?
+                     AND l.product_id IS NOT NULL AND l.product_id != ''
+                   GROUP BY l.product_id''',
+                (start, end),
+            ).fetchall()
+        except Exception:
+            # 表不存在或采集断档都走这里：字段留 None，前端显示「暂无数据」，
+            # 绝不补 0（0 会被读成「真的没有潜客」）。
+            return {}
+        return {row['product_id']: dict(row) for row in rows}
+
+    promo_map = promo_aggregate(period['start'], period['end'])
+    promo_prev_map = promo_aggregate(baseline['start'], baseline['end']) if baseline else {}
+    promo_yoy_map = (promo_aggregate(yoy_range['start'], yoy_range['end'])
+                     if yoy_range.get('start') and yoy_range.get('end') else {})
+    lead_map = lead_aggregate(period['start'], period['end'])
+    lead_prev_map = lead_aggregate(baseline['start'], baseline['end']) if baseline else {}
+    lead_yoy_map = (lead_aggregate(yoy_range['start'], yoy_range['end'])
+                    if yoy_range.get('start') and yoy_range.get('end') else {})
+
     total_gsv = sum(float(row.get('gsv') or 0) for row in current.values())
 
     def number(row, key):
@@ -1089,6 +1218,67 @@ def _products_block(conn, period, category_label=None, compare_range=None):
         if current_value is None or previous_value in (None, 0):
             return None
         return (current_value - previous_value) / abs(previous_value)
+
+    def _driver_field(drivers, key, field):
+        """从 yoy_drivers 里取某个乘数的某个字段，缺失返回 None。
+
+        decorate 里每一行都调用，写成循环比三份重复表达式好维护；
+        也保证 drivers 为空（基线缺失）时字段是 None 而不是 undefined。
+        """
+        for item in drivers:
+            if item.get('key') == key:
+                return item.get(field)
+        return None
+
+    def promo_derived(promo_row, lead_row):
+        """一个商品在某个区间的推广派生指标。
+
+        promo_row 是 promotion_daily_facts 的商品级聚合行，lead_row 是
+        promotion_lead_daily 的聚合行。任一缺失就返回 None —— 这些指标
+        无法用 daily_data 退化重算（没有加购人数、没有新客数、没有潜客数），
+        编一个 0 出来会让「加购成本 0 元」这种假结论进榜单。
+        """
+        promo_row = promo_row or {}
+        lead_row = lead_row or {}
+
+        def div(numerator, denominator):
+            if numerator is None or denominator is None or denominator == 0:
+                return None
+            return float(numerator) / float(denominator)
+
+        spend = promo_row.get('ad_spend')
+        return {
+            # 分子分母原始量也一起下发：榜上如果只给比率，人没法验算，
+            # 也无法看出「推广后台花费」与日报表花费不是同一口径
+            # （daily_data.ad_spend 含全店分摊，推广事实表只含计划归因部分）。
+            'promo_ad_spend': (float(spend) if spend is not None else None),
+            'promo_payment': (float(promo_row['attributed_payment'])
+                              if promo_row.get('attributed_payment') is not None else None),
+            'promo_roi': div(promo_row.get('attributed_payment'), spend),
+            'promo_direct_roi': div(promo_row.get('direct_payment'), spend),
+            'promo_cart_cost': div(spend, promo_row.get('cart_adds')),
+            'promo_new_cost': div(spend, promo_row.get('new_buyers')),
+            'promo_cart_rate': div(promo_row.get('cart_adds'), promo_row.get('clicks')),
+            'promo_new_buyer_share': div(promo_row.get('new_buyers'), promo_row.get('payment_buyers')),
+            'promo_lead_potential_rate': div(lead_row.get('potential_uv'), lead_row.get('inshop_uv')),
+            'promo_lead_visitors': (int(lead_row['inshop_uv'])
+                                    if lead_row.get('inshop_uv') is not None else None),
+            'promo_lead_potential': (int(lead_row['potential_uv'])
+                                     if lead_row.get('potential_uv') is not None else None),
+        }
+
+    def _promo_fields(prefix, values):
+        """把 promo_derived 的结果拍平成行字段，并统一加上区间前缀。
+
+        prefix='promo' 保持原名（本期列），'prev_promo' / 'yoy_promo' 变成
+        prev_promo_xxx / yoy_promo_xxx —— 前端「值与基线」两行小字按
+        f'{prefix}_{key}' 取值，命名必须严格对应，否则基线永远读不到。
+        """
+        out = {}
+        for key, value in values.items():
+            out_key = key if prefix == 'promo' else key.replace('promo_', f'{prefix}_', 1)
+            out[out_key] = rounded(value, 6)
+        return out
 
     def decorate(product_id):
         cur = current.get(product_id)
@@ -1127,9 +1317,98 @@ def _products_block(conn, period, category_label=None, compare_range=None):
         prev_aov = rate(prev_gsv, prev_buyers)
         refund_rate = rate(refund_amount, gsv)
         prev_refund_rate = rate(prev_refund_amount, prev_gsv)
-        # 单品费比与概览同口径：推广花费 ÷ GSV（净费比是另一口径，勿混）。
-        ad_ratio = rate(ad_spend, gsv)
-        prev_ad_ratio = rate(prev_ad_spend, prev_gsv)
+        # 单品净费比 = 推广花费 ÷ 净销售额，与概览汇总表同口径（用户 2026-10-28
+        # 明确「全项目里的费比字段都改成净费比」）。旧「费比 = 花费 ÷ GSV」已下线。
+        net_expense_ratio = rate(ad_spend, current_net_sales)
+        prev_net_expense_ratio = rate(prev_ad_spend, previous_net_sales)
+
+        # 去年同期（同比）列：与环比列并存，互不替代。
+        # 同比基线独立于 compare 选择，缺失时一律 None（绝不退化成环比）。
+        yoy = yoy_baseline.get(product_id) or {}
+        yoy_gsv = number(yoy, 'gsv')
+        yoy_delta = (-yoy_gsv if not current_record_exists and yoy_gsv is not None
+                     else None if gsv is None or yoy_gsv is None else gsv - yoy_gsv)
+        yoy_net_sales = number(yoy, 'net_sales')
+        yoy_visitors = number(yoy, 'visitors')
+        yoy_buyers = number(yoy, 'buyers')
+        yoy_ad_spend = number(yoy, 'ad_spend')
+        yoy_operating_profit = number(yoy, 'operating_profit')
+        yoy_refund_amount = number(yoy, 'refund_amount')
+        yoy_conversion = rate(yoy_buyers, yoy_visitors)
+        yoy_aov = rate(yoy_gsv, yoy_buyers)
+        yoy_net_expense_ratio = rate(yoy_ad_spend, yoy_net_sales)
+
+        # 同比驱动拆解：销售额 = 访客 × 转化率 × 客单价，用顺序替代法把销售额的
+        # 同比变化**完整**拆到三个乘数上——三项之和严格等于 gsv − yoy_gsv，不留
+        # 残差，因此可以直接指认「掉的钱主要来自哪一环」，而不是只说掉了多少。
+        # 顺序固定为 访客 → 转化率 → 客单价：先看量有没有进来，再看进来的人买不买，
+        # 最后看买的人花多少，与运营排查顺序一致。
+        yoy_drivers = []
+        if (visitors is not None and conversion is not None and aov is not None
+                and yoy_visitors is not None and yoy_conversion is not None
+                and yoy_aov is not None):
+            v0, c0, a0 = yoy_visitors, yoy_conversion, yoy_aov
+            v1, c1, a1 = visitors, conversion, aov
+            yoy_drivers = [
+                {
+                    'key': 'visitors', 'label': '访客',
+                    'current': rounded(v1), 'baseline': rounded(v0),
+                    'change_rate': rounded(change_rate(v1, v0), 6),
+                    'gsv_impact': rounded((v1 - v0) * c0 * a0),
+                },
+                {
+                    'key': 'conversion', 'label': '转化率',
+                    'current': rounded(c1, 6), 'baseline': rounded(c0, 6),
+                    'change_rate': rounded(change_rate(c1, c0), 6),
+                    'gsv_impact': rounded(v1 * (c1 - c0) * a0),
+                },
+                {
+                    'key': 'aov', 'label': '客单价',
+                    'current': rounded(a1), 'baseline': rounded(a0),
+                    'change_rate': rounded(change_rate(a1, a0), 6),
+                    'gsv_impact': rounded(v1 * c1 * (a1 - a0)),
+                },
+            ]
+        # 退款与推广不参与乘法拆解：退款直接漏掉净销售额，推广是投入而非产出。
+        # 二者作为并列线索给出，让「销售额掉了但转化没掉、是退款吃掉了」这类
+        # 判断有据可依。
+        yoy_side_drivers = [
+            {
+                'key': 'refund_amount', 'label': '退款金额',
+                'current': rounded(refund_amount), 'baseline': rounded(yoy_refund_amount),
+                'change_rate': rounded(change_rate(refund_amount, yoy_refund_amount), 6),
+            },
+            {
+                'key': 'ad_spend', 'label': '推广花费',
+                'current': rounded(ad_spend), 'baseline': rounded(yoy_ad_spend),
+                'change_rate': rounded(change_rate(ad_spend, yoy_ad_spend), 6),
+            },
+        ]
+        # 主因：在三个乘数里挑对销售额负贡献绝对值最大的那个。全部为正贡献时
+        # 留 None（销售额没跌，谈不上主因），前端显示 '--' 而不是编一个出来。
+        primary_driver = None
+        negative = [d for d in yoy_drivers if (d.get('gsv_impact') or 0) < 0]
+        if negative:
+            top = min(negative, key=lambda d: d['gsv_impact'])
+            primary_driver = {
+                'key': top['key'], 'label': top['label'],
+                'gsv_impact': top['gsv_impact'],
+                'change_rate': top['change_rate'],
+            }
+
+        # 下滑原因一句话：把「哪个指标跌了多少、因此少卖多少钱」直接写成可读文本，
+        # 让榜单不用加七列也能回答「为啥下滑」。三个乘数全列出来（按影响额从大到小），
+        # 因为真实下滑很少是单因，只报主因会掩盖次要因素。
+        decline_reason = None
+        if not current_record_exists and yoy_gsv:
+            decline_reason = '本期无销售记录（去年有销售），整条断档'
+        elif negative:
+            parts = []
+            for item in sorted(negative, key=lambda d: d['gsv_impact']):
+                rate_text = (f"{item['change_rate'] * 100:+.2f}%"
+                             if item['change_rate'] is not None else '基数缺失')
+                parts.append(f"{item['label']} {rate_text}（影响 {item['gsv_impact']:,.0f}）")
+            decline_reason = '；'.join(parts)
 
         anomaly_tags = []
         system_facts = []
@@ -1178,6 +1457,10 @@ def _products_block(conn, period, category_label=None, compare_range=None):
             'previous_record_exists': previous_record_exists,
             'current_data_status': 'no-record' if not current_record_exists else 'recorded',
             'net_sales': rounded(current_net_sales),
+            # 环比基线净值 / 件数 / 退款额：榜单每列都要能算环比，缺基线就整列留白。
+            'prev_net_sales': rounded(previous_net_sales),
+            'prev_payment_qty': rounded(number(prev_row, 'payment_qty')),
+            'prev_refund_amount': rounded(prev_refund_amount),
             'prev_gsv': rounded(prev_gsv),
             'delta': rounded(delta),
             'change_rate': rounded(-1.0 if not current_record_exists and prev_gsv not in (None, 0) else change_rate(gsv, prev_gsv), 6),
@@ -1194,8 +1477,18 @@ def _products_block(conn, period, category_label=None, compare_range=None):
             'prev_aov': rounded(prev_aov),
             'ad_spend': rounded(ad_spend),
             'prev_ad_spend': rounded(prev_ad_spend),
-            'ad_ratio': rounded(ad_ratio, 6),
-            'prev_ad_ratio': rounded(prev_ad_ratio, 6),
+            'net_expense_ratio': rounded(net_expense_ratio, 6),
+            'prev_net_expense_ratio': rounded(prev_net_expense_ratio, 6),
+            # 推广派生指标（总投产 / 直接投产 / 加购成本 / 拉新成本 / 加购率 /
+            # 付费新客占比 / 引导潜客占比）：只来自推广事实表，无数据即 None。
+            # 这三组字段名带 promo_ 前缀，与汇总表的同名指标区分——汇总表是
+            # 店铺级口径，此处是单品口径，混名容易被当同一个数比。
+            **_promo_fields('promo', promo_derived(promo_map.get(product_id),
+                                                   lead_map.get(product_id))),
+            **_promo_fields('prev_promo', promo_derived(promo_prev_map.get(product_id),
+                                                       lead_prev_map.get(product_id))),
+            **_promo_fields('yoy_promo', promo_derived(promo_yoy_map.get(product_id),
+                                                      lead_yoy_map.get(product_id))),
             'product_cost': rounded(product_cost),
             'prev_product_cost': rounded(prev_product_cost),
             'gross_profit': rounded(gross_profit),
@@ -1206,6 +1499,45 @@ def _products_block(conn, period, category_label=None, compare_range=None):
             'prev_profit_rate': rounded(prev_profit_rate, 6),
             'refund_rate': rounded(refund_rate, 6),
             'prev_refund_rate': rounded(prev_refund_rate, 6),
+            # 去年同期（同比）字段：字段名统一 yoy_ 前缀，与 prev_（环比）严格分开。
+            'yoy_gsv': rounded(yoy_gsv),
+            'yoy_delta': rounded(yoy_delta),
+            'yoy_change_rate': rounded(change_rate(gsv, yoy_gsv), 6),
+            'yoy_net_sales': rounded(yoy_net_sales),
+            'yoy_payment_qty': rounded(number(yoy, 'payment_qty')),
+            'yoy_refund_amount': rounded(yoy_refund_amount),
+            # 毛利/货品成本也要能算同比：榜单每个数值列都挂环比/同比小字，
+            # 缺基线那一行就整行留白，读者会以为「这列没有同比」。
+            'yoy_product_cost': rounded(number(yoy, 'product_cost')),
+            'yoy_gross_profit': rounded(
+                yoy_net_sales - float(yoy.get('product_cost'))
+                if yoy_net_sales is not None and yoy.get('product_cost') is not None else None
+            ),
+            'yoy_visitors': rounded(yoy_visitors),
+            'yoy_buyers': rounded(yoy_buyers),
+            'yoy_ad_spend': rounded(yoy_ad_spend),
+            'yoy_net_expense_ratio': rounded(yoy_net_expense_ratio, 6),
+            'yoy_operating_profit': rounded(yoy_operating_profit),
+            'yoy_profit_rate': rounded(rate(yoy_operating_profit, yoy_net_sales), 6),
+            'yoy_refund_rate': rounded(rate(yoy_refund_amount, yoy_gsv), 6),
+            'yoy_conversion': rounded(rate(yoy_buyers, yoy_visitors), 6),
+            'yoy_aov': rounded(rate(yoy_gsv, yoy_buyers)),
+            # 同比下滑归因：drivers 是乘法拆解（三项之和 == gsv − yoy_gsv），
+            # side_drivers 是退款/推广这两个并列线索，primary_driver 指认主要拖累项。
+            'yoy_drivers': yoy_drivers,
+            'yoy_side_drivers': yoy_side_drivers,
+            'primary_driver': primary_driver,
+            # 拍平成列字段：榜单表格按 key 直接取值，嵌套数组没法进通用单元格渲染。
+            # 三个 driver 各自一对「同比变化率 + 对销售额的贡献金额」，缺一不可——
+            # 只看变化率会误判（-5% 的转化率可能比 -20% 的访客更伤钱）。
+            'yoy_visitors_change': _driver_field(yoy_drivers, 'visitors', 'change_rate'),
+            'yoy_visitors_impact': _driver_field(yoy_drivers, 'visitors', 'gsv_impact'),
+            'yoy_conversion_change': _driver_field(yoy_drivers, 'conversion', 'change_rate'),
+            'yoy_conversion_impact': _driver_field(yoy_drivers, 'conversion', 'gsv_impact'),
+            'yoy_aov_change': _driver_field(yoy_drivers, 'aov', 'change_rate'),
+            'yoy_aov_impact': _driver_field(yoy_drivers, 'aov', 'gsv_impact'),
+            'yoy_primary_driver': primary_driver['label'] if primary_driver else None,
+            'decline_reason': decline_reason,
             'anomaly_tags': anomaly_tags,
             'system_facts': system_facts,
             'unknowns': unknowns,
@@ -1237,7 +1569,27 @@ def _products_block(conn, period, category_label=None, compare_range=None):
         )
     ][:10]
 
-    # ---- 新增榜单（对齐用户的月复盘框架）----
+    # 同比下滑榜：与环比下滑榜并行。环比容易被周内节奏带偏，同比才能看出
+    # 「同比去年这个周期是不是真的在掉」。条件与环比榜同构：
+    # 去年同期的 GSV 必须存在且 >0（否则不是「下滑」，是无基线），
+    # 今年无记录按销售归零处理（整条掉光，最严重的下滑）。
+    decline_yoy_ids = [
+        product_id for product_id in sorted(
+            set(current) | set(yoy_baseline),
+            key=lambda item: (
+                float(current.get(item, {}).get('gsv') or 0) - float(yoy_baseline.get(item, {}).get('gsv') or 0)
+            ),
+        )
+        if yoy_baseline.get(product_id, {}).get('gsv') not in (None, 0)
+        and (
+            product_id not in current
+            or (
+                current[product_id].get('gsv') is not None
+                and current[product_id].get('gsv') < yoy_baseline[product_id].get('gsv')
+            )
+        )
+    ][:10]
+
     # 付费 TOP：按本期推广花费排序，广告复盘里看钱花在哪些商品上。
     paid_ids = [
         product_id for product_id, row in sorted(
@@ -1287,7 +1639,7 @@ def _products_block(conn, period, category_label=None, compare_range=None):
         if (current[pid].get('ad_spend') or 0) > 0
     ][:10]
 
-    ids = set(top_ids + decline_ids + paid_ids + profit_ids + loss_ids + new_top_ids + new_paid_ids)
+    ids = set(top_ids + decline_ids + decline_yoy_ids + paid_ids + profit_ids + loss_ids + new_top_ids + new_paid_ids)
 
     def with_meta(product_id):
         item = decorate(product_id)
@@ -1299,9 +1651,13 @@ def _products_block(conn, period, category_label=None, compare_range=None):
         return item
 
     # 问题单品聚合（对齐 XMind「问题单品分析」）：跨榜合并去重，
-    # 出现在下滑榜或亏损榜，或费比超阈值且 GSV 占比 >1% 的商品。
+    # 出现在下滑榜或亏损榜，或净费比超阈值且净销售额占比 >1% 的商品。
     # 每项标注来源榜单，作为「从看数到生成运营动作」的最短路径入口。
+    # 阈值 30% 沿用原「高费比」标定值；分母已从 GSV 换成净销售额（全项目统一口径），
+    # 净销售额 < GSV，因此同一商品的新比值更大、入榜商品会变多——这是口径变更的
+    # 直接结果，不是阈值失效。实测 2026-10-20~10-21：GSV 口径 26 个，净销口径 36 个。
     AD_RATIO_PROBLEM_THRESHOLD = 0.30
+    total_net_sales = sum(float(row.get('net_sales') or 0) for row in current.values())
     problem_sources = {}
     for product_id in decline_ids:
         problem_sources.setdefault(product_id, []).append('下滑榜')
@@ -1309,11 +1665,11 @@ def _products_block(conn, period, category_label=None, compare_range=None):
         problem_sources.setdefault(product_id, []).append('亏损榜')
     for product_id, row in current.items():
         ad_spend_value = float(row.get('ad_spend') or 0)
-        gsv_value = float(row.get('gsv') or 0)
-        if (gsv_value > 0 and ad_spend_value > 0
-                and ad_spend_value / gsv_value > AD_RATIO_PROBLEM_THRESHOLD
-                and total_gsv > 0 and gsv_value / total_gsv > 0.01):
-            problem_sources.setdefault(product_id, []).append('高费比')
+        net_sales_value = float(row.get('net_sales') or 0)
+        if (net_sales_value > 0 and ad_spend_value > 0
+                and ad_spend_value / net_sales_value > AD_RATIO_PROBLEM_THRESHOLD
+                and total_net_sales > 0 and net_sales_value / total_net_sales > 0.01):
+            problem_sources.setdefault(product_id, []).append('高净费比')
     # 高费比来源来自全量商品，往往不进任何 TOP 榜——必须并入 meta 查询，
     # 否则这些行拿不到标题/主图，页面上裸露商品ID（2026-10-W1 实测）。
     ids |= set(problem_sources)
@@ -1344,67 +1700,105 @@ def _products_block(conn, period, category_label=None, compare_range=None):
     sold_count = sum(1 for row in current.values() if (row.get('gsv') or 0) > 0)
     new_sold_count = sum(1 for pid in new_ids if (current.get(pid, {}).get('gsv') or 0) > 0)
     total_structure = 0.0
-    try:
-        # 类目结构始终 JOIN products（_daily_scope 无品类过滤时不带 join，
-        # 但 p.category 只在 products 表里）。
-        structure_scope_sql = ''
-        structure_scope_params = []
-        if category_label:
-            structure_scope_sql = " AND (p.shop_label = ? OR instr(',' || p.shop_label || ',', ',' || ? || ',') > 0)"
-            structure_scope_params = [category_label, category_label]
-        structure_rows = conn.execute(
-            f'''SELECT COALESCE(NULLIF(p.category, ''), '未分类') AS category,
-                       SUM(d.net_sales) AS net_sales
-                FROM daily_data d JOIN products p ON p.product_id = d.product_id
-                WHERE d.date BETWEEN ? AND ? AND d.shop_id = ?{structure_scope_sql}
-                GROUP BY category ORDER BY net_sales DESC''',
-            (period['start'], period['end'], str(get_shop_id()), *structure_scope_params),
-        ).fetchall()
-    except Exception:
-        structure_rows = []
-    total_structure = sum(float(row['net_sales'] or 0) for row in structure_rows)
-    category_structure = [
-        {
-            'category': row['category'],
-            'net_sales': round(float(row['net_sales'] or 0), 2),
-            'share': (round(float(row['net_sales'] or 0) / total_structure, 6) if total_structure else None),
-        }
-        for row in structure_rows[:5]
-    ]
 
-    # 产品分层汇总（XMind「下一步规划-产品分层」；口径与矩阵地图同源：
-    # 引流=费比≥30%有花费、利润=利润>0 且费比<10%、动销=有动销无花费）。
-    # 复盘页只引用汇总数字，完整矩阵在 products 页矩阵地图。
-    segment_summary = {}
-    for product_id, row in current.items():
-        gsv_value = float(row.get('gsv') or 0)
-        spend_value = float(row.get('ad_spend') or 0)
-        profit_value = row.get('operating_profit')
-        ad_ratio_value = (spend_value / gsv_value) if gsv_value and spend_value else None
-        if ad_ratio_value is not None and ad_ratio_value >= 0.30:
-            segment = '引流款'
-        elif profit_value is not None and float(profit_value) > 0 and (ad_ratio_value is None or ad_ratio_value < 0.10):
-            segment = '利润款'
-        elif gsv_value > 0 and not spend_value:
-            segment = '动销款'
-        else:
-            segment = '其他'
-        entry = segment_summary.setdefault(segment, {'count': 0, 'gsv': 0.0})
-        entry['count'] += 1
-        entry['gsv'] += gsv_value
-    segment_stats = [
-        {
-            'segment': key,
-            'count': value['count'],
-            'gsv': round(value['gsv'], 2),
-            'gsv_share': (round(value['gsv'] / total_gsv, 6) if total_gsv else None),
-        }
-        for key, value in sorted(segment_summary.items(), key=lambda pair: -pair[1]['gsv'])
-    ]
+    def structure_aggregate(start, end):
+        """按类目聚合净销售额。没有区间就返回空 dict（不是 0——0 会被读成「这类目归零了」）。"""
+        if not start or not end:
+            return {}
+        try:
+            rows = conn.execute(
+                f'''SELECT COALESCE(NULLIF(p.category, ''), '未分类') AS category,
+                           SUM(d.net_sales) AS net_sales
+                    FROM daily_data d JOIN products p ON p.product_id = d.product_id
+                    WHERE d.date BETWEEN ? AND ? AND d.shop_id = ?{structure_scope_sql}
+                    GROUP BY category''',
+                (start, end, str(get_shop_id()), *structure_scope_params),
+            ).fetchall()
+        except Exception:
+            _log.warning('category structure aggregate failed', exc_info=True)
+            return {}
+        return {row['category']: float(row['net_sales'] or 0) for row in rows}
+
+    # 类目结构始终 JOIN products（_daily_scope 无品类过滤时不带 join，
+    # 但 p.category 只在 products 表里）。
+    structure_scope_sql = ''
+    structure_scope_params = []
+    if category_label:
+        structure_scope_sql = " AND (p.shop_label = ? OR instr(',' || p.shop_label || ',', ',' || ? || ',') > 0)"
+        structure_scope_params = [category_label, category_label]
+
+    structure_current = structure_aggregate(period['start'], period['end'])
+    # 环比基线用当前 compare 选择的区间；同比基线固定取去年同期，与 KPI 卡同源，
+    # 不受 compare 影响——否则「同比」这一列会随环比选择漂移。
+    compare_base = baseline or {}
+    structure_prev = structure_aggregate(compare_base.get('start'), compare_base.get('end'))
+    structure_yoy = structure_aggregate(yoy_range.get('start'), yoy_range.get('end'))
+
+    total_structure = sum(structure_current.values())
+    total_prev_structure = sum(structure_prev.values()) if structure_prev else None
+    total_yoy_structure = sum(structure_yoy.values()) if structure_yoy else None
+
+    def structure_change(current_value, baseline_value):
+        if current_value is None or baseline_value in (None, 0):
+            return None
+        return (current_value - baseline_value) / abs(baseline_value)
+
+    def structure_share(value, total):
+        if value is None or total in (None, 0):
+            return None
+        return value / total
+
+    # 类目结构排序按本期净销售额；不在本期但去年/上期有销售额的类目也要出现，
+    # 否则「这个类目今年彻底没卖了」这种最严重的结构变化会被 TOP5 截断掉。
+    structure_keys = sorted(
+        set(structure_current) | set(structure_prev) | set(structure_yoy),
+        key=lambda name: -(structure_current.get(name) or 0),
+    )
+    category_structure = []
+    for name in structure_keys[:5]:
+        cur_value = structure_current.get(name)
+        prev_value = structure_prev.get(name) if structure_prev else None
+        yoy_value = structure_yoy.get(name) if structure_yoy else None
+        cur_share = structure_share(cur_value, total_structure)
+        prev_share = structure_share(prev_value, total_prev_structure)
+        yoy_share = structure_share(yoy_value, total_yoy_structure)
+        category_structure.append({
+            'category': name,
+            'net_sales': round(cur_value, 2) if cur_value is not None else None,
+            'share': round(cur_share, 6) if cur_share is not None else None,
+            # 环比：净销售额变化与占比变化（占比变化用 pt，单位与率不同，别混）。
+            'prev_net_sales': round(prev_value, 2) if prev_value is not None else None,
+            'prev_share': round(prev_share, 6) if prev_share is not None else None,
+            'mom_change_rate': _round_or_none(structure_change(cur_value, prev_value), 6),
+            'mom_share_pt': (_round_or_none(cur_share - prev_share, 6)
+                             if cur_share is not None and prev_share is not None else None),
+            # 同比：口径同上，基线是去年同期。
+            'yoy_net_sales': round(yoy_value, 2) if yoy_value is not None else None,
+            'yoy_share': round(yoy_share, 6) if yoy_share is not None else None,
+            'yoy_change_rate': _round_or_none(structure_change(cur_value, yoy_value), 6),
+            'yoy_share_pt': (_round_or_none(cur_share - yoy_share, 6)
+                             if cur_share is not None and yoy_share is not None else None),
+        })
+
+    # 产品分层（本期）：口径见 services/product_tier_service.py
+    # 六档 = 引流/潜力/利润/动销/滞销/季节待发，取自 XMind「推广策略-动作分析-产品分层」。
+    # 费比（30-40% / 10-20% / 5%）是分档之后的投放目标，不参与判定——
+    # 旧实现拿「利润>0 且 费比<10%」当初筛，把不推广的盈利款全推成利润款，
+    # 卡片上利润款一度占到 63%，用户 2026-10-28 直接指出「分层还是有问题」。
+    try:
+        from services import product_tier_service
+        segment_stats = product_tier_service.segment_stats_for_period(
+            conn, period, {pid: float(row.get('gsv') or 0) for pid, row in current.items()},
+            shop_id=get_shop_id(),
+        )
+    except Exception:
+        _log.warning('product tier segment stats unavailable', exc_info=True)
+        segment_stats = []
 
     return {
         'top': [with_meta(product_id) for product_id in top_ids],
         'decline': [with_meta(product_id) for product_id in decline_ids],
+        'decline_yoy': [with_meta(product_id) for product_id in decline_yoy_ids],
         'paid': [with_meta(product_id) for product_id in paid_ids],
         'profit': [with_meta(product_id) for product_id in profit_ids],
         'loss': [with_meta(product_id) for product_id in loss_ids],

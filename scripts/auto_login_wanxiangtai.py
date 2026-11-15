@@ -34,7 +34,14 @@ from scripts.browser_runtime import resolve_browser, require_browser_identity, B
 from scripts.collector_preflight import open_json, probe_session
 from scripts.runtime_paths import loopback_proxy_env
 
-CDP_PORT = int(os.environ.get('TMALL_CDP_PORT', '9223'))
+# 采集公共模块在 collectors/（ego 端口协商、采集空间开页）。
+_COLLECTORS_DIR = str(_PROJECT_ROOT / 'collectors')
+if _COLLECTORS_DIR not in sys.path:
+    sys.path.append(_COLLECTORS_DIR)
+import cdp_endpoint  # noqa: E402  ego 每次启动都协商新端口
+import ego_space  # noqa: E402  页面开在 ego 采集空间里，不动用户窗口
+
+CDP_PORT = cdp_endpoint.port(int(os.environ.get('TMALL_CDP_PORT') or 9223))
 WXT_URL = 'https://one.alimama.com/'
 TAOBAO_LOGIN_URL = 'https://login.taobao.com/member/login.jhtml?redirectURL=https%3A%2F%2Fone.alimama.com%2F&style=mini&newMini2=true'
 
@@ -80,6 +87,12 @@ def get_browser_ws():
 
 
 def create_tab(url):
+    """开会话页：优先落在 ego 采集空间（tmall-collect），不动用户当前窗口。"""
+    try:
+        if ego_space.available():
+            return ego_space.page_for(url)['target_id']
+    except Exception as exc:  # noqa: BLE001
+        print(f'[ego_space 开页失败，退回 CDP] {exc}', flush=True)
     ws = websocket.create_connection(get_browser_ws(), timeout=10, suppress_origin=True)
     ws.send(json.dumps({'id': 1, 'method': 'Target.createTarget', 'params': {'url': url, 'background': True}}))
     while True:

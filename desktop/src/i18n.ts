@@ -16,6 +16,8 @@ export const zhCN = {
   restartAndInstall: '立即重启安装',
   installLater: '稍后安装',
   updateFileLocked: '更新文件被占用，已清理未完成的更新缓存。可以重试。',
+  updateNeedsManualDownload: '当前 macOS 构建没有 Developer ID 签名，系统不允许自动安装新版本 {version}。是否打开下载页手动更新？',
+  openDownloadPage: '打开下载页',
   retry: '重试',
   cancel: '取消',
   confirm: '确定',

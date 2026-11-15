@@ -167,6 +167,25 @@ if (-not (Test-BackupDestinationWritable -Path $BackupDir -Python $PythonPath)) 
     Write-Log "备份目录可写：$BackupDir"
 }
 
+# 2.5 清理历史孤儿快照（2026-10-28 新增）。
+#
+# 背景：本脚本「先备份再写库」，快照在 create_snapshot() 校验通过后才写 sidecar。
+# 若计划任务在 create_snapshot() 中途被墙钟强杀（LastTaskResult=0x41306），盘上就留下
+# 一份 22GB、**永远没有 sidecar** 的快照。而 prune_verified_backups() 只遍历
+# `*.db.manifest.json`，无 sidecar 的文件既不算「已验证代」也不会被任何策略回收——
+# 2026-10-28 实测 F: 因这次超时泄漏了 2 份孤儿（44GB），盘上只剩 42.7GB。
+# 清理判据是「匹配前缀 + 无 sidecar + 早于 6 小时」，只删确定不是有效备份的文件；
+# 有 sidecar 的快照、其它前缀、源库一律不动。失败不阻断聚合。
+$cleanupScript = Join-Path $ProjectRoot 'scripts\cleanup_stale_snapshots.py'
+if (Test-Path -LiteralPath $cleanupScript) {
+    try {
+        $cleanupOutput = & $PythonPath $cleanupScript --backups-dir $EffectiveBackupDir --apply --json 2>&1
+        foreach ($line in $cleanupOutput) { Write-Log "  孤儿快照: $line" }
+    } catch {
+        Write-Log "孤儿快照清理失败（不阻断聚合）: $($_.Exception.Message)" "WARN"
+    }
+}
+
 # 3. 执行聚合。--skip-if-current 让「另一个入口已经聚合过」的情况零成本退出，
 #    避免每天两份 2.9GB 全量备份。
 $backup = Join-Path $EffectiveBackupDir "aggregate-store-daily-$(Get-Date -Format 'yyyyMMdd-HHmmss').db"

@@ -35,8 +35,7 @@
   //      + MATRIX_PROMO_METRICS、api/reviews_api.py 里 lower_better=True 的键。
   const LOWER_IS_BETTER = new Set([
     // 费率类（涨 = 效率下降）
-    'ad_ratio',            // 费比
-    'expense_ratio',       // 净费比
+    'expense_ratio',       // 净费比（旧键，保留兼容）
     'wujie_expense_ratio', // 无界净费比
     'net_expense_ratio', 'wujie_spend_ratio',
     'refund_ratio',        // 退款率
@@ -45,6 +44,8 @@
     'paid_cpc',            // 单次付费访客成本
     'cpc', 'cpm', 'cart_cost', 'total_fav_cart_cost', 'payment_cost',
     'product_cost', 'cost', 'cac', 'new_customer_cost',
+    // 单品推广单位成本（货品榜 promo_ 系列）：涨 = 获客变贵
+    'promo_cart_cost', 'promo_new_cost',
     // 损失类
     'refund_amount',       // 退款金额
     'loss_amount', 'refund_gmv',

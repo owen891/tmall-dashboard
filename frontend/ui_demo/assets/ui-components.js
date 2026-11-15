@@ -199,7 +199,7 @@
     return cell;
   };
   /**
-   * @param {{ caption?: string, columns?: Array<{ key?: string, label?: string, numeric?: boolean, rowHeader?: boolean, scope?: string, className?: string, headerClassName?: string, render?: Function, renderHeader?: Function }>, rows?: any[], footerRows?: any[], className?: string, tableClass?: string, wrapClass?: string, emptyMessage?: string, rowClassName?: string | Function, renderRow?: Function, tableControls?: boolean }} [options]
+   * @param {{ caption?: string, columns?: Array<{ key?: string, label?: string, group?: string, numeric?: boolean, rowHeader?: boolean, scope?: string, className?: string, headerClassName?: string, render?: Function, renderHeader?: Function }>, rows?: any[], footerRows?: any[], className?: string, tableClass?: string, wrapClass?: string, emptyMessage?: string, rowClassName?: string | Function, renderRow?: Function, tableControls?: boolean }} [options]
    */
   const table = ({ caption = '', columns = [], rows = [], footerRows = [], className = '', tableClass = '', wrapClass = '', emptyMessage = '', rowClassName = '', renderRow = null, tableControls = false } = {}) => {
     const wrap = create('div', ['ui-table-wrap', className, wrapClass].filter(Boolean).join(' '));
@@ -207,6 +207,32 @@
     if (tableControls) node.dataset.tableControls = 'true';
     if (caption) node.append(create('caption', 'sr-only', caption));
     const head = create('thead');
+    // 两级分组表头：columns 带 group 时第一行是组名（colspan 合并），第二行是列名。
+    // 只有出现 ≥1 个 group 才启用；无 group 的表格保持单行表头，行为与历史一致。
+    const hasGroups = columns.some((column) => column.group);
+    if (hasGroups) {
+      const groupRow = create('tr', 'ui-data-table__group-row');
+      let pending = null; // { label, span }
+      const flush = () => {
+        if (!pending) return;
+        const cell = create('th', 'ui-data-table__group-cell');
+        cell.colSpan = pending.span;
+        cell.scope = 'colgroup';
+        cell.textContent = pending.label;
+        groupRow.append(cell);
+        pending = null;
+      };
+      columns.forEach((column) => {
+        if (column.group) {
+          if (pending && pending.label !== column.group) flush();
+          pending = pending || { label: column.group, span: 0 };
+          pending.span += 1;
+        } else flush();
+      });
+      flush();
+      head.append(groupRow);
+      head.dataset.grouped = 'true';
+    }
     const headRow = create('tr');
     columns.forEach((column, index) => {
       const cell = create('th', [column.numeric ? 'num' : '', column.headerClassName || ''].filter(Boolean).join(' '));
@@ -266,8 +292,14 @@
     const targetNode = typeof target === 'string' ? document.querySelector(target) : target;
     const currentTable = targetNode?.tagName === 'TABLE' ? targetNode : targetNode?.closest?.('table');
     if (!currentTable) return null;
-    const copyAttributes = (source, destination, mergeClass = false) => {
+    // table-controls 会在表头单元格上缓存排序态（data-table-header-label/key、
+    // aria-sort、data-table-sort-icon-name）。这些属于"旧表"的运行时状态，不能
+    // 跟着属性拷贝进新表——否则换一组列复用同一张表时（如市场页店铺/单品弹窗），
+    // headerLabel 会优先读缓存属性，把上一组列名渲染到新表头上。
+    const headerRuntimeAttrs = new Set(['aria-sort', 'data-table-header-key', 'data-table-header-label', 'data-table-sort-icon-name']);
+    const copyAttributes = (source, destination, mergeClass = false, skip = null) => {
       [...source.attributes].forEach((attribute) => {
+        if (skip?.has(attribute.name)) return;
         if (mergeClass && attribute.name === 'class') {
           const classes = new Set(`${destination.getAttribute('class') || ''} ${attribute.value}`.split(/\s+/).filter(Boolean));
           destination.setAttribute('class', [...classes].join(' '));
@@ -296,7 +328,7 @@
         const currentCells = [...currentHeadRow.children];
         [...nextHeadRow.children].forEach((cell, index) => {
           const currentCell = currentCells[index];
-          if (currentCell) copyAttributes(currentCell, cell, true);
+          if (currentCell) copyAttributes(currentCell, cell, true, headerRuntimeAttrs);
         });
       }
     }

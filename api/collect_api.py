@@ -236,6 +236,21 @@ DATA_SOURCES = {
         # 月度源：按月节奏判新鲜度，日度 3 天阈值对它永远不健康
         'fresh_days': 40,
     },
+    'bi_wide': {
+        'name': 'BI商品宽表(成本)',
+        # 与 bi_daily 写同一张 daily_data，只是补成本/利润列（接口拿不到 inDisplay=False
+        # 的 142 个成本列，必须走页面导出宽表）。因此它不是一个独立的「数据分区」：
+        #   - 不单独判定健康度（table/date_col 与 bi_daily 相同，重复判定没有意义）
+        #   - 不参与缺口检查的 missing_sources
+        # 但必须出现在注册表里，否则它坏了没有任何机制能发现 —— 2026-10-29 前
+        # run_daily_collect.ps1 每天调它写 daily_data，而 health / catalog / 缺口对账
+        # 全都看不见它（既不在 DATA_SOURCES 也不在 collect_batches.json）。
+        'table': 'daily_data',
+        'date_col': 'date',
+        'script': 'export_bi_wide.py',
+        'description': '边界BI商品总览宽表导出（补充成本/利润列到 daily_data）',
+        'supplementary': True,
+    },
     'sycm_flow': {
         'name': '生意参谋-店铺流量',
         'table': 'sycm_flow_source_daily',
@@ -256,6 +271,36 @@ DATA_SOURCES = {
         'date_col': 'stat_date',
         'script': 'collect_sycm_market.py',
         'description': '生意参谋市场排行采集',
+        # 这张表的 shop_id 是「榜单里的竞店 id」，不是自有店铺 id（实测单日 657 个
+        # 不同 shop_id，自有店 3828498662 只占其中 81 行）。按自有 shop_id 过滤会
+        # 把整个榜单筛空，validation 于是把每天都判成 rejected、date_gap 告警永远关不掉
+        # （2026-10-29 实测：10-19/10-21 实际各 1500 行 5 类目齐全，告警却从 10-22 挂到现在）。
+        # 标记 shop_scoped=False：按日期 + 字段非空校验，不按店铺范围过滤。
+        'shop_scoped': False,
+    },
+    'new_item': {
+        'name': '竞店-新品监控',
+        # 与 sycm_market 是**两个维度**，不要合并：
+        #   sycm_market  类目商品榜（rankType=gmv），「谁卖得好」
+        #   new_item     店铺新品榜（orderType=first_new），「谁最近上了什么」
+        # 新品没销量、进不了类目榜，所以它只能补充、不能替代。
+        # 数据来自外部多竞店采集库（fatiaocheng 项目）的 monitor.sqlite，
+        # 由 collectors/collect_new_item_monitor.py 导入，本项目不重造采集。
+        'table': 'new_item_snapshot',
+        # 采集是串行逐店、每店一个时间戳，取最新一版即可表示「这一批」
+        'date_col': 'captured_at',
+        'script': 'collect_new_item_monitor.py',
+        'description': '竞店新品榜（33 家店 × 新品前 100，按上架时间倒序）',
+        # 批次导入：一次运行写入整批快照，与 dts_market / dmp_* 同节奏
+        'cadence': 'batch',
+        'fresh_days': 3,
+        # 每批覆盖的店数不等于库内总店数（各店采集节奏不同），
+        # 不按店铺范围过滤，只校验行数与关键字段
+        'shop_scoped': False,
+        # 不排进本项目日常采集链：数据由外部采集库产出，本项目只在需要时
+        # 从采集中心手动触发导入。按 collect_batches 的约束，未排程的源必须
+        # 显式 enabled=False，否则会被当成「注册了但从来不跑」的漂移。
+        'enabled': False,
     },
     'wanxiangtai': {
         'name': '万相台推广',
@@ -275,7 +320,7 @@ DATA_SOURCES = {
         # 周窗口源：一键采集与日度新鲜度判定均按窗口节奏处理，不走日度默认
         'cadence': 'window',
         'fresh_days': 40,
-        # 2026-10-02：尚未纳入任何调度。它依赖独立的挖象浏览器（CDP 9224，
+        # 2026-10-02：尚未纳入任何调度。它依赖 ego lite（CDP 9222，
         # 与采集 Chrome 的 9223 不同）+ 店透视插件 + 外部解析脚本，环境未就绪。
         # 标记为未启用：health 仍会列出它，但不参与 unhealthy 判定 —— 否则一个
         # 从没跑过的源会让整体状态永远 degraded，把真告警淹没成噪音。
@@ -290,13 +335,17 @@ DATA_SOURCES = {
         'date_col': 'end_date',
         'script': 'collect_dmp_shop.py',
         'description': '达摩盘货品洞察-全店洞察（本店+同行同层 overview、单品指标含 peerValue）',
-        # 挖象浏览器(CDP 9224) + DMP 人工登录依赖，与 dts_market 同属
+        # ego lite(CDP 9222) + DMP 人工登录依赖，与 dts_market 同属
         # 环境不保证的源：走 window 节奏人工触发，一键采集不碰它。
         'cadence': 'window',
         'fresh_days': 3,
-        # 未启用：health 会列出但不参与 unhealthy 判定/告警，避免挖象没开时
+        # 未启用：health 会列出但不参与 unhealthy 判定/告警，避免 ego 没开时
         # 整体状态永远 degraded。验证日常跑稳后可改 True。
         'enabled': False,
+        # 下游依赖：`_dmp_traffic_dimension` 用 dmp_shop_items 补复盘页的
+        # 推荐/付费/自然三行（BI 日快照没有该拆分）。停采后复盘页会静默
+        # 退回只有「搜索 + 未归类来源」的 daily_data 口径，读者看不出区别。
+        'consumers': ['复盘页-流量来源拆解'],
     },
     'dmp_competition': {
         'name': '达摩盘-竞争分析',
@@ -306,7 +355,7 @@ DATA_SOURCES = {
         'date_col': 'end_date',
         'script': 'collect_dmp_competition.py',
         'description': '达摩盘竞争分析（竞对探测、监控列表、每竞对消耗/人群交集/份额分档）',
-        # 与 dmp_shop 同一挖象浏览器+人工登录依赖，window 节奏人工触发
+        # 与 dmp_shop 同一 ego lite +人工登录依赖，window 节奏人工触发
         'cadence': 'window',
         'fresh_days': 3,
         'enabled': False,
@@ -314,11 +363,19 @@ DATA_SOURCES = {
 }
 
 COLLECTOR_CATALOG = {
-    'bi_daily': {'unit_type': 'product', 'publish_mode': 'staging_atomic', 'fields': ['product_id', 'date', 'payment_amount']},
+    'bi_daily': {'unit_type': 'product', 'publish_mode': 'staging_atomic',
+                 'fields': ['product_id', 'date', 'payment_amount']},
+    # bi_wide 与 bi_daily 写同一张 daily_data（只补成本/利润列），验收口径必须一致。
+    # 缺这一条会让 required_fields 取到空列表 → verify_fact_dates 判 unsupported_catalog
+    # → coverage 永远 unknown → critical_fields_incomplete 告警挂着不关
+    # （2026-10-30 实测：10-29 数据已补齐、missing_dates 为空，告警仍然 open）。
+    'bi_wide': {'unit_type': 'product', 'publish_mode': 'staging_atomic',
+                'fields': ['product_id', 'date', 'payment_amount']},
     'bi_monthly': {'unit_type': 'product', 'publish_mode': 'aggregate', 'fields': ['product_id', 'month', 'payment_amount']},
     'sycm_flow': {'unit_type': 'channel', 'publish_mode': 'staging_atomic', 'fields': ['stat_date', 'channel_name', 'uv', 'pay_amount']},
     'sycm_item_flow': {'unit_type': 'product_channel', 'publish_mode': 'staging_atomic', 'fields': ['stat_date', 'item_id', 'channel_name', 'uv']},
     'sycm_market': {'unit_type': 'category_rank', 'publish_mode': 'staging_atomic', 'fields': ['stat_date', 'cate_id', 'item_id', 'rank']},
+    'new_item': {'unit_type': 'store_new_item_batch', 'publish_mode': 'batch_import', 'fields': ['captured_at', 'store_id', 'item_id', 'title', 'rank_in_store']},
     'wanxiangtai': {'unit_type': 'promotion_unit', 'publish_mode': 'staging_atomic', 'fields': ['date', 'channel', 'ad_spend', 'clicks']},
     'dts_market': {'unit_type': 'market_batch', 'publish_mode': 'batch_import', 'fields': ['analysis_date', 'period_start', 'period_end', 'category', 'rank']},
     'dmp_shop': {'unit_type': 'dmp_shop_batch', 'publish_mode': 'batch_import', 'fields': ['end_date', 'period', 'item_id', 'ind_key', 'value', 'peer_value']},
@@ -497,6 +554,17 @@ def get_collect_health():
                 # unhealthy 判定 —— 否则一个从没被调度过的源会让整体状态永远是
                 # degraded，把真正的告警淹没成噪音。
                 'enabled': config.get('enabled', True),
+                # 下游依赖：这个源一旦陈旧，哪些页面/口径会静默降级。
+                # enabled=False 的源不参与 unhealthy 判定（上一条），但它们的
+                # 数据仍被下游读 —— 若完全不提，就会出现「源停了 15 天、
+                # 页面照常渲染、没人知道」的盲区（2026-11-09 实测：dmp_shop 末次
+                # end_date=2026-10-25，复盘页流量来源靠它兜底，全程无告警）。
+                # consumers 非空的源会额外产出 deploys 级别的可见提醒，
+                # 但不改变整体 healthy/degraded 判定，避免环境未就绪时长期误报。
+                'consumers': list(config.get('consumers') or []),
+                # 补充源标记：bi_wide 与 bi_daily 共用 daily_data，只做可见性展示，
+                # 不参与健康判定（见 _row_is_unhealthy）。
+                'supplementary': bool(config.get('supplementary', False)),
             })
             latest_value = latest['latest']
             source_rows[-1]['age_days'] = None
@@ -541,10 +609,16 @@ def get_collect_health():
                 candidate_dates.update((datetime.now().date() - timedelta(days=offset)).isoformat()
                                        for offset in range(1, 8))
             source_rows[-1]['coverage_scope'] = 'date_presence_and_required_fields'
+            # shop_scoped=False 的源（如 sycm_market：表内 shop_id 是榜单竞店，不是自有店）
+            # 不能按自有 shop_id 过滤，否则整表被筛空、每天都判 rejected。
+            if config.get('shop_scoped', True) is False:
+                _cov_shop_id = None
+            else:
+                _cov_shop_id = current_request_shop_id()
             source_rows[-1]['coverage_acceptance'] = verify_fact_dates(
                 conn, config['table'], config['date_col'],
                 COLLECTOR_CATALOG.get(key, {}).get('fields'), candidate_dates,
-                shop_id=current_request_shop_id(),
+                shop_id=_cov_shop_id,
             )
         staging = conn.execute(
             '''SELECT status, COUNT(*) AS count FROM collector_data_staging
@@ -552,19 +626,87 @@ def get_collect_health():
         ).fetchall()
     # 只对「已启用」的源判定健康度：未启用的源（enabled=False）缺数据是预期行为，
     # 不该把整体状态拖成 degraded。
-    unhealthy = [row for row in source_rows
-                  if row.get('enabled', True) and (
-                      row['table_error'] or not row['last_run'] or row['age_days'] is None
-                      or row['age_days'] > row.get('fresh_days', 3)
-                      or row.get('missing_dates') or row.get('gap_check_status') == 'unknown'
-                      or row.get('open_gap_dates')
-                      or row['coverage_acceptance']['status'] in {'unknown', 'partial'}
-                      or row['last_run']['status'] in {'failed', 'auth_required', 'blocked', 'partial'})]
+    #
+    # run 记录陈旧豁免（2026-10-29）：
+    # last_run 来自 collector_runs。修复前脚本主链从不写这张表（只有 API 链写），
+    # 于是 last_run 可能停在半个月前：实测 10-29 时「生意参谋-店铺流量」的最新 run
+    # 是 10-18 的 blocked，而它的数据 latest_fact_date 已经是 10-28、coverage verified。
+    # 旧逻辑直接把这条两周前的失败当成「当前不健康」，导致整体长期 degraded，
+    # 与 check_collect_gaps 报的「近 7 日无缺口」长期矛盾 —— 真告警被假警淹没。
+    #
+    # 判据：run 的结束时间早于「最新事实日期」，说明这次失败发生在已有数据之前，
+    # 不能用来否定当前数据状态。只把「比数据还新」的失败计入不健康。
+    def _run_is_stale(run, latest_fact_date):
+        finished = (run or {}).get('finished_at') or (run or {}).get('updated_at') or ''
+        if not finished:
+            return True
+        if not latest_fact_date:
+            return False
+        return str(finished)[:10] < str(latest_fact_date)[:10]
+
+    def _row_is_unhealthy(row):
+        if not row.get('enabled', True):
+            return False
+        # 补充源（supplementary=True，如 bi_wide 写的是 bi_daily 同一张表）
+        # 只做可见性展示，不参与健康度判定 —— 否则同一张 daily_data 会被判两次，
+        # 且它的新鲜度永远与 bi_daily 相同，重复判定只会制造噪音。
+        if row.get('supplementary'):
+            return False
+        # 数据层面的硬缺口永远算不健康
+        if (row['table_error'] or not row['last_run'] or row['age_days'] is None
+                or row['age_days'] > row.get('fresh_days', 3)
+                or row.get('missing_dates') or row.get('gap_check_status') == 'unknown'
+                or row.get('open_gap_dates')
+                or row['coverage_acceptance']['status'] in {'unknown', 'partial'}):
+            return True
+        # run 层面的失败：只有它发生在最新数据之后才算数
+        if row['last_run']['status'] in {'failed', 'auth_required', 'blocked', 'partial'}:
+            return not _run_is_stale(row['last_run'], row.get('latest_fact_date'))
+        return False
+
+    for row in source_rows:
+        row['run_record_stale'] = _run_is_stale(row.get('last_run'), row.get('latest_fact_date'))
+
+    def _dependency_warning(row):
+        """未启用/未排程的源陈旧时，提示「谁在靠它」。
+
+        为什么不并进 unhealthy：这些源（dmp_shop / dts_market / dmp_competition）
+        依赖人工登录的独立浏览器，环境没就绪时本来就不会跑；并进 unhealthy 会让
+        整体状态永远 degraded，真告警被淹没（项目里已有这条教训，见上方注释）。
+        但完全不提同样有害：2026-11-09 实测 dmp_shop 停采 15 天，
+        复盘页流量来源静默降级成「搜索 + 未归类来源」，没有任何提示。
+        折中：单独出一条 warnings 级别的可见提醒，不影响整体 healthy/degraded。
+        """
+        consumers = row.get('consumers') or []
+        if not consumers or row.get('table_error'):
+            return None
+        age = row.get('age_days')
+        if age is None or age <= row.get('fresh_days', 3):
+            return None
+        return {
+            'source_key': row['source_key'],
+            'name': row.get('name'),
+            'age_days': age,
+            'fresh_days': row.get('fresh_days', 3),
+            'latest_fact_date': row.get('latest_fact_date'),
+            'consumers': consumers,
+            'severity': 'warning',
+            'message': (
+                f'{row.get("name")} 已 {age} 天未更新（最新 {row.get("latest_fact_date")}，'
+                f'阈值 {row.get("fresh_days", 3)} 天）；依赖它的功能会静默降级：'
+                f'{"、".join(consumers)}'
+            ),
+        }
+
+    dependency_warnings = [w for w in (_dependency_warning(row) for row in source_rows) if w]
+    unhealthy = [row for row in source_rows if _row_is_unhealthy(row)]
     monitor = healthcheck_coverage(current_app.config.get('COLLECTOR_HEARTBEAT_PATH',
         PROJECT_ROOT / 'logs' / 'collector-health-heartbeat.json'))
     return success({
         'monitoring': monitor,
         'sources': source_rows,
+        # 依赖告警：不参与整体健康判定，但必须让运维看见「谁停了、影响了谁」。
+        'dependency_warnings': dependency_warnings,
         'staging_7d': {row['status']: row['count'] for row in staging},
         'source_count': len(source_rows),
         'unhealthy_count': len(unhealthy),
@@ -603,9 +745,12 @@ def check_collect_env(source_key):
 
 def _browser_for_sources(source_keys):
     requested = set(source_keys)
-    if requested <= {'bi_monthly'}:
-        return None  # Local aggregation has no browser dependency.
-    if requested - {'bi_monthly', 'bi_daily', 'sycm_flow', 'sycm_item_flow', 'sycm_market', 'wanxiangtai'}:
+    if requested <= {'bi_monthly', 'new_item'}:
+        # bi_monthly 是本地聚合；new_item 是从外部采集库 monitor.sqlite 本地导入。
+        # 两者都不碰浏览器，绝不能走 BI 浏览器解析流程。
+        return None
+    if requested - {'bi_monthly', 'bi_daily', 'sycm_flow', 'sycm_item_flow', 'sycm_market',
+                    'wanxiangtai', 'new_item'}:
         # The disabled DTS/DMP sources need a different browser and explicit
         # configuration; never silently send them to the selected BI browser.
         raise BrowserConfigurationError('SOURCE_BROWSER_NOT_CONFIGURED')
@@ -784,7 +929,7 @@ def trigger_collect():
     # 店透视是浏览器自动化（三类目串行导出 + 防风控停顿），15 分钟不够；
     # 且重试会再次驱动真实浏览器（可能撞 x5sec 风控），失败留给人工判断。
     if source_key in ('dts_market', 'dmp_shop', 'dmp_competition'):
-        # 浏览器自动化（CDP 驱动挖象 + 防风控停顿），15 分钟不够；
+        # 浏览器自动化（CDP 驱动 ego lite + 防风控停顿），15 分钟不够；
         # 且重试会再次驱动真实浏览器（可能撞 x5sec 风控），失败留给人工判断。
         COLLECT_TIMEOUT = 2400  # 40分钟
         MAX_RETRIES = 0

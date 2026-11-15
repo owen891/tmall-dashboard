@@ -117,7 +117,7 @@
     });
   loadOptionalScript(`desktop-integration.js`);
 
-  const liveAdapters = { overview: 'overview-live.js', products: 'products-live.js', promotion: 'promotion-live.js', 'market-ranking': 'market-ranking-live.js', 'flow-source': 'flow-source-live.js', 'rival-analysis': 'rival-analysis-live.js' };
+  const liveAdapters = { overview: 'overview-live.js', products: 'products-live.js', promotion: 'promotion-live.js', 'market-ranking': 'market-ranking-live.js', 'flow-source': 'flow-source-live.js', 'rival-analysis': 'rival-analysis-live.js', 'rival-new': 'rival-new-live.js' };
   const liveAdapter = liveAdapters[document.body.dataset.page];
   const apiReady = window.DemoApi
     ? Promise.resolve(window.DemoApi)
@@ -169,6 +169,7 @@
       label: '商品',
       items: [
         ['products', '商品运营', 'package', 'products'],
+        ['core-tracking', '核心款追踪', 'target', 'core-tracking'],
         ['lifecycle', '生命周期', 'refresh-cw', 'lifecycle'],
       ],
     },
@@ -186,6 +187,7 @@
       label: '市场',
       items: [
         ['rival-analysis', '竞店竞品', 'users', 'rival-analysis'],
+        ['rival-new', '竞店新品', 'sparkles', 'rival-new'],
         ['market-ranking', '市场分析', 'trending-up', 'market-ranking'],
       ],
     },
@@ -201,8 +203,10 @@
   const nav = navGroups.flatMap((group) => group.items);
   const meta = {
     products: ['商品运营', '商品经营表现与选款效率'],
+    'core-tracking': ['核心款追踪', '核心款逐日流量、转化、利润与推广效率追踪'],
     'flow-source': ['流量来源', '生意参谋第一次访问来源，渠道结构与转化分析'],
     'rival-analysis': ['竞店竞品', '竞店核心指标对比与竞品商品分析'],
+    'rival-new': ['竞店新品', '竞店按上架时间倒序的新品榜，看供给动向、价格带与活动打法'],
     promotion: ['推广分析', '按投放粒度解释花费、成交与投产效率'],
     'promotion-matrix': ['推广矩阵', '只看新老品在各渠道的投放效率，判断单品该放大还是该优化'],
     'new-products': ['新品推广', '按上架节奏分析新品投放效率与销售联动'],
@@ -378,6 +382,8 @@
         <span class="demo-period__inline-range tabular" data-period-range>--</span>
         <span class="demo-period__compare-badge" data-period-compare hidden>环比</span>
         <span class="demo-period__inline-divider" aria-hidden="true"></span>
+        <button type="button" data-inline-preset="today">今日</button>
+        <button type="button" data-inline-preset="yesterday">昨天</button>
         <button type="button" data-inline-preset="7d">7天</button>
         <button type="button" data-inline-preset="30d">30天</button>
         <button type="button" data-inline-preset="this_week">本周</button>

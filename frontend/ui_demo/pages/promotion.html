@@ -60,6 +60,7 @@
           <article class="ui-metric-card promotion-kpi-card--result"><div class="metric-card__label">费比<span class="promotion-metric-state" data-promotion-kpi-status="expense_ratio" hidden></span></div><div class="metric-card__value" data-promotion-kpi="expense_ratio">--</div></article>
           <article class="ui-metric-card promotion-kpi-card--process"><div class="metric-card__label">点击率<span class="promotion-metric-state" data-promotion-kpi-status="ctr" hidden></span></div><div class="metric-card__value" data-promotion-kpi="ctr">--</div><div class="metric-card__meta"><span>商品支付转化率</span> <span data-promotion-kpi="cvr">--</span><span class="promotion-metric-state" data-promotion-kpi-status="cvr" hidden></span></div></article>
           <article class="ui-metric-card promotion-kpi-card--process"><div class="metric-card__label">直接付费成交<span class="promotion-metric-state" data-promotion-kpi-status="direct" hidden></span></div><div class="metric-card__value" data-promotion-kpi="direct">--</div><div class="metric-card__meta"><span>间接付费成交</span> <span data-promotion-kpi="indirect">--</span><span class="promotion-metric-state" data-promotion-kpi-status="indirect" hidden></span></div></article>
+          <article class="ui-metric-card promotion-kpi-card--result"><div class="metric-card__label">利润(预估)<span class="promotion-metric-state" data-promotion-kpi-status="profit" hidden></span></div><div class="metric-card__value" data-promotion-kpi="profit">--</div><div class="metric-card__meta"><span>亏损商品</span> <span data-promotion-kpi="loss_products">--</span><span data-promotion-kpi="loss_amount" style="font-variant-numeric: tabular-nums;">--</span></div></article>
           <article class="ui-metric-card promotion-kpi-card--process"><div class="metric-card__label">投放商品</div><div class="metric-card__value" data-promotion-kpi="products">--</div><div class="metric-card__meta"><i data-lucide="package"></i>推广花费大于 0 的商品</div></article>
         </section>
 
@@ -86,6 +87,7 @@
             <div class="promotion-signal"><span>整体投产</span><strong data-promotion-signal="roi" data-tone="success">--</strong><span class="promotion-metric-state" data-promotion-signal-status="roi" hidden></span></div>
             <div class="promotion-signal"><span>商品支付转化率</span><strong data-promotion-signal="cvr">--</strong><span class="promotion-metric-state" data-promotion-signal-status="cvr" hidden></span></div>
             <div class="promotion-signal"><span>付费成交占比</span><strong data-promotion-signal="paid_share">--</strong><span class="promotion-metric-state" data-promotion-signal-status="paid_share" hidden></span></div>
+            <div class="promotion-signal"><span>利润(预估)</span><strong data-promotion-signal="profit">--</strong><span class="promotion-metric-state" data-promotion-signal-status="profit" hidden></span></div>
             <div class="promotion-signal"><span>触发预警</span><strong data-promotion-signal="alerts" data-tone="success">--</strong></div>
           </aside>
         </section>
@@ -148,7 +150,7 @@
           </div>
           <div class="ui-table-wrap">
             <table class="ui-data-table" data-promotion-campaigns-table>
-              <thead><tr><th>计划 / 投放方式</th><th>渠道</th><th>推广花费</th><th>推广成交</th><th>总 ROI</th><th>点击率</th><th>转化率</th><th>加购成本</th><th>拉新成本</th></tr></thead>
+              <thead><tr><th>计划 / 投放方式</th><th>渠道</th><th>展现量</th><th>点击量</th><th>点击率</th><th>花费</th><th>平均点击花费</th><th>千次展现花费</th><th>推广成交</th><th>ROI</th><th>加购成本</th><th>拉新成本</th></tr></thead>
               <tbody data-promotion-campaigns-body><tr><td>加载中…</td></tr></tbody>
             </table>
           </div>
@@ -185,6 +187,11 @@
             <div class="promotion-template-bar" data-promotion-template-bar>
               <div class="promotion-template-bar__status"><span>字段模板</span><strong data-promotion-active-template>经营诊断</strong><span data-promotion-visible-field-count>--</span></div>
               <div class="promotion-template-bar__actions">
+                <label class="promotion-pnl-toggle"><input type="checkbox" data-promotion-show-pnl aria-label="显示盈亏（利润为负标红、为正标绿）">显示盈亏</label>
+                <div class="segmented promotion-summary-scope" role="group" aria-label="汇总行范围">
+                  <button type="button" aria-pressed="true" data-promotion-summary-scope="all">汇总:全部</button>
+                  <button type="button" aria-pressed="false" data-promotion-summary-scope="page">当前页</button>
+                </div>
                 <select class="select" data-promotion-template-select aria-label="选择当前 TAB 字段模板"></select>
                 <button class="ui-button" type="button" data-promotion-manage-fields><i data-lucide="columns-3"></i>字段设置</button>
               </div>

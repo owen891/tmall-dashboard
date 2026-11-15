@@ -74,13 +74,14 @@ Web 版会通过 `/api/version` 检查当前发布版本；检测到服务器已
 - **更新源：** 桌面端优先使用国内 GitCode Release `https://gitcode.com/owen891/tmall-dashboard/releases/latest/download`，失败时回退到 GitHub。Windows 必须同时发布 `latest.yml`、`TmallDashboard-Setup-<version>-x64.exe` 和对应 `.blockmap`；macOS 必须发布合并后的 `latest-mac.yml`、x64/arm64 的 `.dmg`、`.zip` 及对应 `.blockmap`。这些文件由 `desktop-release.yml` 在 Windows 和 macOS runner 上生成后统一上传。
 - **版本约束：** `VERSION`、`desktop/package.json`、`desktop/package-lock.json`、Web 版本资源和更新元数据必须使用同一个三段式版本号；当前发布基线为 `VERSION=2.1.2`，对应 tag `v2.1.2`。只推送匹配的 `v*` tag 才会触发桌面 Release，不能从普通分支手动生成更新元数据。
 - **macOS 前提：** 当前 workflow 会在 Intel 与 Apple Silicon runner 分别构建并合并更新索引。下载安装包不要求本机先安装开发工具。
-  - 现象：双击 .app 报「已损坏，无法打开。你应该将它移到废纸篓」。根因是产物**完全没签名**（没有 `Contents/_CodeSignature/CodeResources` 封印），不是下载坏了 —— 文件其实完整，只是 Gatekeeper 拒绝加载未封印的 bundle。旧 workflow 在没有 Developer ID 证书时让 electron-builder 静默跳过签名，就是这个状态。
-  - 现在 `MAC_CERT_P12` 缺失时会显式走 ad-hoc 签名（`desktop/electron-builder.adhoc.yml`，由 `desktop/scripts/dist-mac.cjs` 读 `MAC_ADHOC=1` 切换）。ad-hoc 有 bundle 封印、无公证，首次打开仍会被 Gatekeeper 拦（提示变为「无法验证开发者」），可以手动放行：
+  - 现象：双击 .app 报「已损坏，无法打开。你应该将它移到废纸篓」。这是 Gatekeeper 拒绝加载**没有有效开发者签名**的 bundle，不是下载坏了 —— 文件本身完整。实测 `v2.1.2` 的 x64 与 arm64 主可执行文件都是 ad-hoc 签名：CodeDirectory 带 `CS_ADHOC` 标志（`cd_flags=0x10002`），`CSSLOT_SIGNATURESLOT` 是 8 字节空 BlobWrapper（`cms_bytes=0`），没有证书链；bundle 封印 `Contents/_CodeSignature/CodeResources` 反而**是存在的**。所以「看有没有封印」会把它判成正常，必须看 CMS 是否真带证书链。更早的产物才是完全没签名（连封印都没有）。
+  - 现在有证书时走 Developer ID 签名 + 公证；`MAC_CERT_P12` 缺失时**CI 构建直接失败**，因为 ad-hoc 包只有封印、没有开发者签名，下载后仍被 Gatekeeper 拦，发出去等于把「文件已损坏」换个文案再发一次。ad-hoc 只保留给本地构建（`desktop/electron-builder.adhoc.yml`，由 `desktop/scripts/dist-mac.cjs` 读 `MAC_ADHOC=1` 切换），用于在无凭据的 Mac 上自测产物。ad-hoc 有 bundle 封印、无公证，首次打开仍会被 Gatekeeper 拦（提示变为「无法验证开发者」），可以手动放行：
     ```bash
     # 浏览器下载的 dmg/zip 带 com.apple.quarantine，装到 /Applications 后执行
     xattr -dr com.apple.quarantine /Applications/天猫数据仪表盘.app
     ```
-  - 彻底消除拦截只能配证书：仓库 Secrets 里放 `MAC_CERT_P12`（Developer ID Application 证书导出 p12 后的 base64）、`MAC_CERT_PASSWORD`、`MAC_KEYCHAIN_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。有证书时 workflow 导入 keychain 正常签名并公证，验签带 `--require-developer-id true`；无证书时带 `--require-developer-id false`，只要求 bundle 封印存在，封印缺失直接让构建失败。
+  - 彻底消除拦截需配 Developer ID 与 Apple 公证凭据：仓库 Secrets 里设置 `MAC_CERT_P12`（Developer ID Application 证书导出 p12 后的 base64）、`MAC_CERT_PASSWORD`、`MAC_KEYCHAIN_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。有证书时 workflow 导入 keychain，并在发布门禁中同时要求 `--require-developer-id true`、`--require-notarization`（`spctl` 评估通过且 `stapler validate` 成功）；缺公证凭据或票据时构建失败，不会发布未公证的 Developer ID 包。CI 没有 ad-hoc 路径；本地自测要 ad-hoc 就自己设 `MAC_ADHOC=1`，首次运行仍需按上方说明移除 quarantine。
+  - 复核已发布的包：`python scripts/inspect_mac_signature.py <发布 zip>`。它从 zip 里解出主可执行文件，解析 Mach-O 的 `LC_CODE_SIGNATURE`，按 CodeDirectory 的 `CS_ADHOC` 标志和 CMS slot 实际字节数判定。ad-hoc 包同样带 `Contents/_CodeSignature/CodeResources`，光看封印是否存在会误判；必须看 CMS 是否真的带证书链。需要局部取数时用 `python scripts/remote_zip_probe.py <zip URL> --main-executable --out <目录>`，只下载中央目录和目标文件，不必拉整个 150MB+ 的包。
 
 ## Windows 桌面版
 

@@ -6,7 +6,7 @@ _run_init_migrations 全量建表/迁移 SQL。db.py 负责连接管理并委托
 """
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 11
 
 
 def _schema_is_current(conn):
@@ -1042,6 +1042,102 @@ def _run_init_migrations(conn):
         UNIQUE(product_id, tag)
     );
 
+    -- 商品属性打标（每商品一行）：来源是产品矩阵表与主题投放清单，
+    -- 原先只活在 Excel 里，库内没有落点，导致「按品类/材质/厚度/季节
+    -- 选品」这类查询只能遍历标题做关键词匹配。字段口径见
+    -- scripts/import_product_attributes.py 的 COLUMNS 说明。
+    CREATE TABLE IF NOT EXISTS product_attributes (
+        product_id TEXT PRIMARY KEY,
+        title TEXT,
+        -- 矩阵口径：线 = 性别 × 材质大类（如「女款·羊毛」）
+        line TEXT,
+        material_group TEXT,      -- 材质大类：棉/羊毛/桑蚕丝/腈纶/冰丝…
+        material_tier TEXT,       -- 材质档层：百棉(≥95%)/低羊毛/80棉(70-85%)…
+        material_role TEXT,       -- 主料标记：主料 / 添加卖点(5.1%)
+        composition TEXT,         -- 真实成分原文
+        composition_ratio TEXT,   -- 成分占比原文
+        -- 语义维度
+        category TEXT,            -- 品类/筒长：中筒袜/小腿袜/袜套腿套/连裤打底…
+        gender TEXT,              -- 女/男/情侣/儿童
+        season TEXT,              -- 春夏/秋冬/四季/冬季/夏季
+        thickness TEXT,           -- 超薄/薄款/常规/中厚/加厚
+        feature TEXT,             -- 功能卖点，多值逗号分隔
+        style TEXT,               -- 风格，多值
+        scene TEXT,               -- 场景，多值
+        role TEXT,                -- 角色：头部/动销/新品/动销待砍
+        grid_status TEXT,         -- 格子状态：高退款风险/双头部内耗/拥挤低效…
+        -- 商品主数据（来自「链接上新总承【BI打标】」的运营分工页）：
+        -- 这个来源是唯一带「货号」和「运营负责人」的，也是风格的权威来源
+        -- （矩阵表没有风格列）。
+        item_code TEXT,           -- 产品货号：AF56064H / BY36291H
+        owner TEXT,               -- 运营负责人（页签名即分工：朱亮亮标品…）
+        new_old TEXT,             -- 新老品：新品/老品
+        -- 真实面料成分（来自 usp-batch-1031/data/materials-115.json，
+        -- 源头是天猫商品编辑页「面料材质成分」字段）。比矩阵的
+        -- material_tier「档层」精确到百分比。
+        composition_json TEXT,    -- [{"name":"棉","pct":65.0},…]
+        composition_text TEXT,    -- 可读文本：棉65% / 聚酯纤维31.9%
+        primary_material_pct REAL, -- 主料百分比，用于按含量筛（如羊毛≥30%）
+        -- 链接级经营结论（来自 step5_链接级行动清单.csv）：
+        -- 670 行完整链接清单，带行动标签与健康度评分。
+        action_tag TEXT,          -- 行动标签：立即整改/放大放量/培育测试…
+        health_score REAL,        -- 健康度评分
+        price_band TEXT,          -- 价格带：49.9-69.9 / 99.9+ …
+        specific_action TEXT,     -- 具体动作
+        -- 归一化列：上面几个维度在矩阵表与主题清单里各用一套词
+        -- （矩阵「中筒」vs 主题「中筒袜」、矩阵「冬季」vs 主题「秋冬」），
+        -- 直接按原值筛选会把同一类商品拆成两拨。原值仍保留在上面，
+        -- 归一化只用于跨来源的等值筛选；映射表见
+        -- scripts/import_product_attributes.py 的 *_NORM 常量。
+        category_norm TEXT,       -- 与 category 同义，已统一到 canonical 词表
+        gender_norm TEXT,         -- 女/男/情侣通用/儿童
+        season_group TEXT,        -- 春夏/秋冬/四季（粗分，与生意参谋口径一致）
+        material_primary TEXT,    -- 复合材质取首个主料：'羊毛,羊绒' -> '羊毛'
+        -- 经营结论（矩阵表带出来的）
+        recommend_action TEXT,
+        -- 溯源：哪份文件、哪张表给的这些值，便于逐字段追责与增量刷新
+        source_file TEXT NOT NULL DEFAULT '',
+        source_sheet TEXT NOT NULL DEFAULT '',
+        source_kind TEXT NOT NULL DEFAULT 'matrix',  -- matrix / theme_listing / title_rule
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_product_attributes_category
+      ON product_attributes(category, gender, season, thickness);
+    CREATE INDEX IF NOT EXISTS idx_product_attributes_material
+      ON product_attributes(material_group, material_tier);
+
+    -- 主题选品清单：一个商品可命中多个投放主题，故 (主题, 商品) 唯一。
+    -- 承载「趋势明星」清单里的选品排序、分级与评分，主题定义本身不入库
+    -- （主题名来自人工定义的投放清单文件）。
+    CREATE TABLE IF NOT EXISTS product_themes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        theme TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        rank INTEGER,
+        link_grade TEXT,          -- S级-大爆款(盈利)/A级-利润款(微利)…
+        gsv REAL,
+        gsv_prev REAL,
+        net_profit REAL,
+        profit_rate REAL,
+        expense_ratio REAL,
+        refund_rate REAL,
+        visitors INTEGER,
+        conversion REAL,
+        sales_qty INTEGER,
+        trend_score REAL,
+        selection_score REAL,     -- 综合选品分
+        diagnosis TEXT,           -- 经营诊断
+        source_file TEXT NOT NULL DEFAULT '',
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(theme, product_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_product_themes_product
+      ON product_themes(product_id);
+    CREATE INDEX IF NOT EXISTS idx_product_themes_rank
+      ON product_themes(theme, rank);
+
     CREATE TABLE IF NOT EXISTS operation_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         action TEXT NOT NULL,
@@ -1855,3 +1951,128 @@ def _run_init_migrations(conn):
              '给有档位但来源为空的历史行补 manual 标记', '{}',
              '{"rows": %d, "tier_source": "manual"}' % backfilled_tier_sources),
         )
+
+    # PRODUCT-ATTR-02（2026-11-02）：product_attributes 的第二批来源列。
+    #
+    # v8 只建了矩阵表与主题清单需要的列。补入「链接上新总承【BI打标】」
+    # 的 货号/负责人/新老品，与 step5 链接级清单的 行动标签/健康度评分/
+    # 价格带/具体动作。建表迁移自带新列，但存量库（v8 已建过表）只能
+    # 靠这里的 ALTER 补齐，否则升级库一读就撞 "no such column"。
+    new_attribute_cols = {
+        'item_code': 'TEXT',
+        'owner': 'TEXT',
+        'new_old': 'TEXT',
+        'action_tag': 'TEXT',
+        'health_score': 'REAL',
+        'price_band': 'TEXT',
+        'specific_action': 'TEXT',
+        # v10：真实面料成分（usp-batch-1031 的天猫面料字段抓取）
+        'composition_json': 'TEXT',
+        'composition_text': 'TEXT',
+        'primary_material_pct': 'REAL',
+    }
+    cursor.execute('PRAGMA table_info(product_attributes)')
+    existing_attribute_cols = {row[1] for row in cursor.fetchall()}
+    for column, column_type in new_attribute_cols.items():
+        if column not in existing_attribute_cols:
+            cursor.execute(f'ALTER TABLE product_attributes ADD COLUMN {column} {column_type}')
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_product_attributes_action_tag "
+        "ON product_attributes(action_tag, price_band)"
+    )
+    cursor.execute(
+        "INSERT OR REPLACE INTO schema_migrations(version, name, state) "
+        "VALUES (?, ?, 'applied')",
+        (SCHEMA_VERSION, 'product_attributes_extra_sources'),
+    )
+    # v10：成分列（真实面料百分比）。建表迁移已含这些列，存量库靠这里补。
+    cursor.execute(
+        "INSERT OR REPLACE INTO schema_migrations(version, name, state) "
+        "VALUES (?, ?, 'applied')",
+        (SCHEMA_VERSION, 'product_attributes_composition'),
+    )
+
+    # v11（2026-11-08）：采集落地层。
+    #
+    # 为什么要这几张表：同一个接口被多条采集链重复调用，而落地产物散在各项目的
+    # data/*.json 里，谁也读不到谁：
+    #   - 竞店采集翻店铺货架只存前 100，掉池追踪要全货架 → 每天重翻一遍；
+    #   - 千牛在售清单只存在 E:\skill-dianshang\data\onsale_rows_<date>.json，
+    #     补货分析读它，看板完全不知道有这份数据；
+    #   - 巡店评价只写飞书多维表，dashboard 里的 reviews 表建了但一直是 0 行。
+    # 现在统一落到这里：采集器只写这几张表，分析器只读这几张表。
+    cursor.executescript('''
+    -- 本店在售清单（千牛 on_sale + on_sale_skucenter 一次扫描的产物）
+    -- 取代 data/onsale_rows_<date>.json；补货/新品判定共用
+    CREATE TABLE IF NOT EXISTS on_sale_rows (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        snapshot_date TEXT NOT NULL,          -- 采集日 YYYY-MM-DD（北京时间）
+        product_id TEXT NOT NULL,             -- 平台商品ID
+        title TEXT,
+        outer_id TEXT,                        -- 商家编码（链接级）
+        up_shelf_date TEXT,                   -- 上架时间 YYYY-MM-DD HH:MM
+        monthly_sold INTEGER DEFAULT 0,
+        sku_outer_ids_json TEXT DEFAULT '[]', -- 该链接下的 SKU 商家编码
+        coverage_batch TEXT,                  -- 本轮扫描标识，便于按批回溯
+        captured_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(snapshot_date, product_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_on_sale_date ON on_sale_rows(snapshot_date);
+    CREATE INDEX IF NOT EXISTS idx_on_sale_outer ON on_sale_rows(outer_id);
+    CREATE INDEX IF NOT EXISTS idx_on_sale_upshelf ON on_sale_rows(up_shelf_date);
+
+    -- 店铺货架全量行（竞店 + 掉池共用）
+    -- 竞店采集把整店货架落盘，掉池追踪直接读，不再各自翻页
+    CREATE TABLE IF NOT EXISTS shelf_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        snapshot_date TEXT NOT NULL,
+        store_id TEXT NOT NULL,
+        store_name TEXT,
+        item_id TEXT NOT NULL,
+        rank_no INTEGER,                      -- 榜单/货架序号（1-based）
+        title TEXT,
+        price_text TEXT,
+        sales_text TEXT,
+        sales_value INTEGER,                  -- 仅精确值；模糊值('100+人付款')留 sales_text
+        activity_text TEXT,
+        image_url TEXT,
+        is_self INTEGER NOT NULL DEFAULT 0,   -- 1=本店（竹久），统计竞店均值时排除
+        captured_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(snapshot_date, store_id, item_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_shelf_date_store ON shelf_items(snapshot_date, store_id);
+    CREATE INDEX IF NOT EXISTS idx_shelf_item ON shelf_items(item_id);
+    CREATE INDEX IF NOT EXISTS idx_shelf_self ON shelf_items(is_self, snapshot_date);
+
+    -- 详情页快照（价格 / 活动 / 主图）。同一商品同一天只留一行。
+    -- 价格与活动判定、主图变化检测都读这里
+    CREATE TABLE IF NOT EXISTS detail_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        snapshot_date TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        price_orig REAL,
+        price_final REAL,                     -- 到手价
+        sku_min REAL,
+        sku_max REAL,
+        promos_json TEXT DEFAULT '[]',
+        belt_json TEXT,                       -- 活动腰带 {text, extra}
+        main_image TEXT,
+        source TEXT,                          -- 采集来源（patrol_qa / competitor / manual）
+        ok INTEGER NOT NULL DEFAULT 1,        -- 0=本轮采集失败，读的时候要跳过
+        captured_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(snapshot_date, product_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_detail_date ON detail_snapshots(snapshot_date);
+    CREATE INDEX IF NOT EXISTS idx_detail_product ON detail_snapshots(product_id, snapshot_date);
+    ''')
+
+    # reviews 表补来源快照标识：巡店的评价以前只写飞书，现在也落库。
+    # source 列已存在（默认 NULL），这里只补一个按日期+来源查询的索引。
+    cursor.execute(
+        'CREATE INDEX IF NOT EXISTS idx_reviews_date_source ON reviews(review_date, source)'
+    )
+    cursor.execute(
+        "INSERT OR REPLACE INTO schema_migrations(version, name, state) "
+        "VALUES (?, ?, 'applied')",
+        (SCHEMA_VERSION, 'collection_landing_layer'),
+    )

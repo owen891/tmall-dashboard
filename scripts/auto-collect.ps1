@@ -41,8 +41,15 @@ if (@($Sources | Where-Object { $_ -ne 'bi_monthly' }).Count -gt 0) {
     $browser = @{ reuse_only = $true; port = 9223 }
 }
 $ChromePath = $browser.executable
-$ChromeDebugPort = $browser.port
 $ChromeUserDataDir = $browser.user_data_dir
+# ego 每次重启都协商新端口，配置里的 port 只当兜底；活端点由 endpoint 动作给出。
+# 显式注入的 TMALL_CDP_PORT（测试沙盒 / 多实例）优先，不去问浏览器。
+if ($env:TMALL_CDP_PORT -match '^\d+$' -and [int]$env:TMALL_CDP_PORT -gt 0) {
+    $ChromeDebugPort = [int]$env:TMALL_CDP_PORT
+} else {
+    $endpoint = Resolve-CollectorEndpoint -ProjectRoot $ProjectRoot -PythonPath $PythonPath
+    $ChromeDebugPort = if ($endpoint.ok -eq $true -and $endpoint.port) { [int]$endpoint.port } else { $browser.port }
+}
 $env:TMALL_CDP_PORT = [string]$ChromeDebugPort
 
 # Process-local only: remote proxies and system settings are left untouched.

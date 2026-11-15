@@ -31,6 +31,12 @@ TABLE_SPECS = {
     'collector_checkpoints': ('updated_at', 'date', None),
     'monthly_source_payload': ('month', 'month', None),
     'bi_product_daily_raw': ('date', 'date', None),
+    # 采集落地层（2026-11-09，db_migrations v11 新增）。之前不在这里，
+    # retention_policies 配了也一律报 unsupported_table —— 等于「配了不生效」。
+    # reviews 走 retain(protected) 不在此列。
+    'on_sale_rows': ('snapshot_date', 'date', None),
+    'shelf_items': ('snapshot_date', 'date', None),
+    'detail_snapshots': ('snapshot_date', 'date', None),
 }
 
 def _column_has_time(conn, table: str, column: str) -> bool:

@@ -1,8 +1,11 @@
 """货品矩阵地图（product_matrix_service）单元测试。
 
-口径（2026-10-02 用户拍板）：费比=推广花费÷GSV；引流款费比≥30%、利润款>0
-且费比<10%、动销款有动销无花费；亏损与角色正交（loss 标志）；分层写回
-products.tier 仅覆盖空值或算法自填行。
+口径（2026-10-28 更新）：净费比=推广花费÷净销售额（原 GSV 分母已下线）；
+引流款净费比≥30%、利润款>0 且净费比<10%、动销款有动销无花费；亏损与角色
+正交（loss 标志）；分层写回 products.tier 仅覆盖空值或算法自填行。
+
+夹具里 net_sales 与 gsv 取同值：本文件测的是分层判定分支，不是分母换算；
+分母换算由 period_reviews 侧的净费比断言覆盖。
 """
 import os
 import sys
@@ -15,15 +18,17 @@ if PROJECT_ROOT not in sys.path:
 from services.product_matrix_service import _classify, apply_tier_writeback
 
 
-def _row(spend=0.0, gsv=0.0, profit=None):
-    return {'ad_spend': spend, 'gsv': gsv, 'operating_profit': profit}
+def _row(spend=0.0, gsv=0.0, profit=None, net_sales=None):
+    return {'ad_spend': spend, 'gsv': gsv,
+            'net_sales': gsv if net_sales is None else net_sales,
+            'operating_profit': profit}
 
 
 class ClassifyTests(unittest.TestCase):
     def test_three_segments_by_promotion_role(self):
-        # 引流款：有花费且费比≥30%（XMind：付费主投）
+        # 引流款：有花费且净费比≥30%（XMind：付费主投）
         self.assertEqual(_classify(_row(35, 100, -10))[0], '引流款')
-        # 利润款：利润>0 且费比<10%（低价扫流）
+        # 利润款：利润>0 且净费比<10%（低价扫流）
         self.assertEqual(_classify(_row(5, 100, 20))[0], '利润款')
         # 动销款：有动销无花费（不推广）
         self.assertEqual(_classify(_row(0, 100, 10))[0], '动销款')
@@ -34,7 +39,7 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(label, '引流款')
 
     def test_loss_observation_when_no_role_matches(self):
-        # 有花费但费比 10-30% 且亏损：不满足引流/利润/动销 → 亏损观察。
+        # 有花费但净费比 10-30% 且亏损：不满足引流/利润/动销 → 亏损观察。
         self.assertEqual(_classify(_row(20, 100, -5))[0], '亏损观察')
         # 同样花费但盈利 → 未分层（花得不多又不亏，不强行归类）。
         self.assertEqual(_classify(_row(20, 100, 5))[0], '未分层')
@@ -42,10 +47,6 @@ class ClassifyTests(unittest.TestCase):
     def test_profit_missing_treated_as_no_role(self):
         # profit 为 None（未回填）不能当 0 参与利润款判定。
         self.assertEqual(_classify(_row(5, 100, None))[0], '未分层')
-
-
-def _row(spend, gsv, profit):
-    return {'ad_spend': spend, 'gsv': gsv, 'operating_profit': profit}
 
 
 class ApplyTierWritebackTests(unittest.TestCase):

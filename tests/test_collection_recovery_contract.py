@@ -689,8 +689,8 @@ class BrowserConfigurationTests(unittest.TestCase):
         executable.write_bytes(b'fixture-not-executable')
         profile = root / 'User Data'
         profile.mkdir()
-        return {'schema_version': 1, 'executable': str(executable), 'user_data_dir': str(profile),
-                'host': '127.0.0.1', 'port': 9223, 'reuse_only': True}
+        return {'schema_version': 1, 'backend': 'chrome', 'executable': str(executable),
+                'user_data_dir': str(profile), 'host': '127.0.0.1', 'port': 9223, 'reuse_only': True}
 
     def test_explicit_browser_record_and_bad_record_never_fall_back(self):
         from scripts.browser_runtime import resolve_browser, BrowserConfigurationError

@@ -24,8 +24,18 @@ from scripts.browser_runtime import resolve_browser, require_browser_identity, B
 from scripts.collector_preflight import open_json, probe_session
 from scripts.runtime_paths import loopback_proxy_env
 
+# collectors/ 里是采集公共模块（cdp_cookies / cdp_endpoint / ego_browser）。用 append 而不是
+# insert：标准库和 scripts/ 保持优先级，只把 collectors 当兜底搜索路径。
+_COLLECTORS_DIR = str(_PROJECT_ROOT / 'collectors')
+if _COLLECTORS_DIR not in sys.path:
+    sys.path.append(_COLLECTORS_DIR)
+
+import cdp_cookies  # noqa: E402  Chrome 155 不再提供 Network.getAllCookies
+import cdp_endpoint  # noqa: E402  ego 每次启动都协商新端口
+import ego_space  # noqa: E402  登录页开在 ego 采集空间里，不动用户窗口
+
 # ==================== 配置 ====================
-CDP_PORT = int(os.environ.get('TMALL_CDP_PORT', '9223'))
+CDP_PORT = cdp_endpoint.port(int(os.environ.get('TMALL_CDP_PORT') or 9223))
 BI_HOST = os.environ.get('TMALL_BI_HOST', '')
 BI_URL = f'https://{BI_HOST}/workTable/workTableHome'
 BI_LOGIN_URL = f'https://{BI_HOST}/login'
@@ -88,7 +98,12 @@ def ensure_browser():
 
 
 def create_target(browser_ws, url):
-    """通过CDP创建新标签页"""
+    """开一个登录页：优先落在 ego 的采集空间（tmall-collect），不动用户窗口。"""
+    try:
+        if ego_space.available():
+            return ego_space.page_for(url)['target_id']
+    except Exception as exc:  # noqa: BLE001
+        print(f'[ego_space 开页失败，退回 CDP] {exc}', flush=True)
     ws = websocket.create_connection(browser_ws, suppress_origin=True)
     ws.settimeout(10)
     msg_id = int(time.time() * 1000) % 1000000
@@ -114,19 +129,7 @@ def get_page_ws(url_contains):
 
 def get_taobao_cookies():
     """通过 CDP 取出 taobao/tmall/sycm 域下的 cookie 串。"""
-    ws_url = get_page_ws('sycm.taobao.com') or get_page_ws('taobao.com')
-    if not ws_url:
-        return ''
-    ws = websocket.create_connection(ws_url, suppress_origin=True)
-    ws.settimeout(20)
-    try:
-        ws.send(json.dumps({"id": 1, "method": "Network.enable"}))
-        ws.recv()
-        ws.send(json.dumps({"id": 2, "method": "Network.getAllCookies"}))
-        result = json.loads(ws.recv())
-    finally:
-        ws.close()
-    cookies = result.get('result', {}).get('cookies', [])
+    cookies = cdp_cookies.all_cookies(CDP_PORT)
     return "; ".join(
         f"{c['name']}={c['value']}"
         for c in cookies

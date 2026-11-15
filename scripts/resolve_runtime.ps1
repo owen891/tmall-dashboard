@@ -1,4 +1,4 @@
-# Dot-source only: this file never starts a process or changes machine settings.
+﻿# Dot-source only: this file never starts a process or changes machine settings.
 function Resolve-CollectorPython {
     param([Parameter(Mandatory=$true)][string]$ProjectRoot, [string]$Fallback)
     function Assert-RuntimePath([object]$Value, [string]$PathType) {
@@ -36,13 +36,37 @@ function Resolve-CollectorPython {
 
 function Resolve-CollectorBrowser {
     param([Parameter(Mandatory=$true)][string]$ProjectRoot, [string]$PythonPath,
-          [ValidateSet('config','identity')][string]$Action = 'config')
+          [ValidateSet('config','identity','endpoint')][string]$Action = 'config')
     if (-not $PythonPath) { $PythonPath = Resolve-CollectorPython -ProjectRoot $ProjectRoot }
     $output = & $PythonPath (Join-Path $ProjectRoot 'scripts/browser_runtime.py') --root $ProjectRoot --action $Action
     $code = $LASTEXITCODE
     try { $result = ($output -join "`n") | ConvertFrom-Json -ErrorAction Stop }
     catch { throw 'BROWSER_CONFIG_PROTOCOL_INVALID' }
     if ($code -ne 0 -or $result.ok -ne $true) { throw "BROWSER_BLOCKED: $($result.code)" }
-    if ($Action -eq 'identity') { return $result }
+    if ($Action -eq 'identity' -or $Action -eq 'endpoint') { return $result }
     return $result.config
+}
+
+function Resolve-CollectorEndpoint {
+    # 采集器只认一个值：当前该连的 CDP 端口。ego 每次重启都协商新端口，所以
+    # 每个入口脚本都来这里问一次，而不是各自写死 9223。
+    # -Ensure：没在跑就先拉起来（boot / 定时任务用）；不加就只报告 ok=$false。
+    param([Parameter(Mandatory=$true)][string]$ProjectRoot, [string]$PythonPath,
+          [switch]$Ensure, [string]$Mode = 'auto', [double]$WaitSeconds = 90, [string[]]$Url = @())
+    if (-not $PythonPath) { $PythonPath = Resolve-CollectorPython -ProjectRoot $ProjectRoot }
+    $script = Join-Path $ProjectRoot 'scripts/browser_runtime.py'
+    function Read-Endpoint {
+        $raw = & $PythonPath $script --root $ProjectRoot --action endpoint
+        try { return (($raw -join "`n") | ConvertFrom-Json -ErrorAction Stop) }
+        catch { return [pscustomobject]@{ ok = $false; code = 'BROWSER_CONFIG_PROTOCOL_INVALID' } }
+    }
+    $result = Read-Endpoint
+    if ($result.ok -ne $true -and $Ensure) {
+        $launchArgs = @($script, '--root', $ProjectRoot, '--action', 'launch', '--mode', $Mode,
+                        '--wait-seconds', [string]$WaitSeconds)
+        foreach ($u in $Url) { $launchArgs += @('--url', $u) }
+        & $PythonPath @launchArgs | Out-Null
+        $result = Read-Endpoint
+    }
+    return $result
 }

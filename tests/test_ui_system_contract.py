@@ -13,11 +13,12 @@ PAGES = ROOT / "frontend" / "ui_demo" / "pages"
 def load_script_module(name: str):
     """按文件路径加载 scripts/<name>.py，不污染 sys.path。
 
-    为什么不能直接 sys.path.insert(0, 'scripts')：
-        scripts/ 下存在 utils.py，而仓库根目录有同名的 utils/ 包。
-        一旦 scripts 进入 sys.path，`import utils.goal_allocation` 就会解析到
-        scripts/utils.py 并报「'utils' is not a package」，导致同一次 pytest
-        会话里后运行的 tests/test_release_gates.py 全部导入失败。
+    历史上必须这么写：scripts/ 下曾有 utils.py，与仓库根目录的 utils/ 包同名，
+    一旦 scripts 进入 sys.path，`import utils.goal_allocation` 就解析到
+    scripts/utils.py 并报「'utils' is not a package」，让同一次 pytest 会话里
+    后续 tests/test_release_gates.py 全部导入失败。
+    该遮蔽源已于 2026-10-29 更名为 scripts/import_cleaners.py，但按文件路径加载
+    仍是更干净的做法（不改变全局 sys.path），故保留。
     """
     path = ROOT / "scripts" / f"{name}.py"
     spec = importlib.util.spec_from_file_location(f"_tmall_script_{name}", path)

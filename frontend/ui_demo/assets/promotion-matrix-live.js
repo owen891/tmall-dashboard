@@ -46,11 +46,18 @@
   const state = { data: null, stage: 'all', verdict: 'all', search: '' };
   const els = { kpi: {}, kpiMeta: {}, baseline: null, matrixHost: null, productsHost: null, fieldTrigger: null, stageFilter: null, filter: null, search: null, rowCount: null, coverage: null, notes: null, window: null, minSpend: null, minPayment: null, stageButtons: new Map(), filterButtons: new Map() };
 
+  // `YYYY-MM` 的真实月末（28~31）。写死 -31 在 30 天月是无效日期，后端 422。
+  function monthEndIso(period) {
+    const [year, month] = String(period || '').split('-').map(Number);
+    if (!year || !month || month < 1 || month > 12) return new Date().toISOString().slice(0, 10);
+    return `${period}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
+  }
+
   function range(detail) {
     const current = detail || window.TmallDateRange?.getState?.() || {};
     const period = current.endDate || current.startDate || new Date().toISOString().slice(0, 10);
     const month = String(period).slice(0, 7);
-    return { start: current.startDate || `${month}-01`, end: current.endDate || `${month}-31` };
+    return { start: current.startDate || `${month}-01`, end: current.endDate || monthEndIso(month) };
   }
 
   function toneCell(tone, text) {

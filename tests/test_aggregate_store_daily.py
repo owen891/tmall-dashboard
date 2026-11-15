@@ -114,6 +114,41 @@ class AggregateStoreDailyTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_apply_never_enters_retention_pruning(self):
+        """聚合的写前快照不得触发备份留存轮换。
+
+        Measured 2026-10-27: ``backup_database(..., prune=True)`` calls
+        ``prune_verified_backups()``, which re-verifies EVERY generation in the
+        directory with a full ``content_manifest()`` read. With a 22GB database
+        and four 22GB generations present, that verification alone runs for
+        hours — and it happens BEFORE the aggregate writes anything. Three
+        scheduled runs (09:21 / 10:38 / 13:00) were killed by the task's PT2H
+        wall (LastTaskResult=0x41306) inside the prune loop, so
+        ``store_daily_facts`` never got a single row.
+
+        The aggregate's own snapshot is a per-run rollback point that the
+        launcher deletes on success; it is not a recovery generation, so it
+        must not rotate the retention set. ``run_daily_backup.ps1`` is the only
+        retention owner.
+        """
+        from unittest import mock
+
+        from scripts import backup_retention
+
+        backup = Path(self.temp_dir.name) / 'prune-probe.db'
+        with mock.patch.object(
+                backup_retention, 'prune_verified_backups',
+                side_effect=AssertionError('aggregate must not prune')):
+            self.assertEqual(main([
+                '--db', str(self.database), '--lookback-days', '30',
+                '--apply', '--backup-destination', str(backup),
+            ]), 0)
+        # The pre-write snapshot itself must still exist and be verified.
+        self.assertTrue(backup.exists())
+        self.assertTrue(Path(str(backup) + '.manifest.json').exists())
+        self.assertEqual(self._row(self.database), (150.0, 5.0, 30, 6, 6.0))
+        self.assertEqual(self._row(backup), (1.0, 1.0, 1, 1, 1.0))
+
 
 if __name__ == '__main__':
     unittest.main()

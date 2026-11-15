@@ -5,11 +5,18 @@ import re
 DICTIONARY_GROUPS = ('tiers', 'styles', 'lifecycle_stages', 'seasonal_attributes')
 
 DEFAULT_CLASSIFICATION_DICTIONARIES = {
+    # 2026-10-28：与看板「产品分层（本期）」六档口径对齐，补 潜力款/动销款/
+    # 滞销款/季节待发，缺了这四项商品页的分层筛选器选不到自动分层的档位。
     'tiers': [
         {'value': '爆款', 'label': '爆款', 'enabled': True, 'system': False},
         {'value': '引流款', 'label': '引流款', 'enabled': True, 'system': False},
+        {'value': '潜力款', 'label': '潜力款', 'enabled': True, 'system': False},
         {'value': '利润款', 'label': '利润款', 'enabled': True, 'system': False},
+        {'value': '动销款', 'label': '动销款', 'enabled': True, 'system': False},
+        {'value': '滞销款', 'label': '滞销款', 'enabled': True, 'system': False},
+        {'value': '季节待发', 'label': '季节待发', 'enabled': True, 'system': False},
         {'value': '形象款', 'label': '形象款', 'enabled': True, 'system': False},
+        {'value': '零成交', 'label': '零成交', 'enabled': True, 'system': False},
     ],
     'styles': [],
     'lifecycle_stages': [

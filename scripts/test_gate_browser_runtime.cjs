@@ -46,22 +46,32 @@ async function main() {
   assert.equal(launchedOptions.length, 0);
   assert.equal(await chromium.launch({ headless: false }), 'MOCK_BROWSER');
   assert.equal(launchedOptions[0].headless, true);
-  assert.equal(launchedOptions[0].chromiumSandbox, true);
+  // chromiumSandbox 默认 true；部署机设 TMALL_GATE_PROFILE_ROOT（本机 Chrome
+  // sandbox 0x5 秒退的 workaround）时为 false。契约断言跟随同一开关。
+  assert.equal(launchedOptions[0].chromiumSandbox, !process.env.TMALL_GATE_PROFILE_ROOT);
   assert.equal(launchedOptions[0].executablePath, browser);
-  assert.equal(launchedOptions[0].env.TMPDIR, root);
+  // TMPDIR 跟随 profile 根：默认 gate root；换盘 workaround 时指替代盘。
+  assert.equal(launchedOptions[0].env.TMPDIR, process.env.TMALL_GATE_PROFILE_ROOT || root);
   let launched = 0, killed = 0;
   const mockSpawn = (executable, args, spawnOptions) => {
     launched++;
     assert.equal(executable, browser);
     assert(args.includes('--remote-debugging-port=0'));
-    assert(!args.includes('--no-sandbox'));
+    // owned runner 直启通道带 --no-sandbox（本机 Chrome sandbox 会以 0x5 拒绝
+    // 访问秒退，2026-11-12 二分定位）；Playwright 的 chromiumSandbox:true 默认
+    // 不变，那条通道的门禁覆盖在 browser_prd_gates。
+    assert(args.includes('--no-sandbox'));
     if (spawnOptions) {
       assert.equal(spawnOptions.windowsHide, true);
       assert(Array.isArray(spawnOptions.stdio));
       fs.writeSync(spawnOptions.stdio[2], 'MOCK_STDERR_NOT_DISCARDED\n');
     }
     const profile = args.find(arg => arg.startsWith('--user-data-dir=')).split('=').slice(1).join('=');
-    assert(path.relative(root, profile).startsWith('cdp-profile-'));
+    // profile 默认在 gate root 内；部署机可用 TMALL_GATE_PROFILE_ROOT 换盘
+    // （规避 %TEMP% 对 Chrome 锁文件拒绝访问的主机问题）。断言只锁定「owned
+    // 目录 + 固定前缀」，不锁定具体盘符。
+    const profileRoot = process.env.TMALL_GATE_PROFILE_ROOT || root;
+    assert(path.relative(profileRoot, profile).startsWith('cdp-profile-'));
     fs.writeFileSync(path.join(profile, 'DevToolsActivePort'), '49234\n/devtools/browser/fixture-owner\n');
     const child = new EventEmitter();
     child.exitCode = null;

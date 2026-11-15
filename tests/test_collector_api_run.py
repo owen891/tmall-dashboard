@@ -4,6 +4,26 @@ import unittest
 from unittest.mock import patch
 
 
+def _rows_marked_unhealthy(health_data):
+    """从 health 响应里取「被算作不健康」的源。
+
+    API 只回 unhealthy_count 不回明细，这里用同一组字段反推，仅用于断言
+    「某类源不在其中」。
+    """
+    keys = set()
+    for row in health_data['sources']:
+        if not row.get('enabled', True) or row.get('supplementary'):
+            continue
+        if (row.get('table_error') or not row.get('last_run')
+                or row.get('age_days') is None
+                or row['age_days'] > row.get('fresh_days', 3)
+                or row.get('missing_dates')
+                or row.get('open_gap_dates')
+                or (row.get('coverage_acceptance') or {}).get('status') in {'unknown', 'partial'}):
+            keys.add(row['source_key'])
+    return [{'source_key': key} for key in keys]
+
+
 class CollectorApiRunTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory(prefix='tmall-collector-api-')
@@ -27,19 +47,82 @@ class CollectorApiRunTests(unittest.TestCase):
         response = self.client.get('/api/collect/health')
         self.assertEqual(response.status_code, 200)
         data = response.get_json()['data']
-        self.assertEqual(data['source_count'], 9)
+        self.assertEqual(data["source_count"], 11)
         self.assertIn('staging_7d', data)
         self.assertIn('status', data)
         self.assertIn('consecutive_failures', data['sources'][0])
+
+    def test_health_reports_dependency_warnings_for_stale_unenabled_sources(self):
+        """未启用但被下游依赖的源陈旧时，必须给出可见提醒。
+
+        2026-11-09 实测：dmp_shop（enabled=False，需人工登录）停采 15 天，
+        复盘页流量来源静默从达摩盘退到 daily_data、三行恒空，全程无任何提示。
+        `enabled=False` 不参与 unhealthy 判定是对的（否则环境没就绪时整体永远
+        degraded），但「谁停了、影响了谁」必须能看见。
+        """
+        from db import get_db
+
+        with get_db(self.app.config['DATABASE_PATH']) as connection:
+            # 测试库只建 app 引用的基础表；dmp_shop_items 在生产由采集器自建，
+            # 这里按生产 DDL 建列子集（health 只读 end_date / period / item_id）。
+            connection.execute(
+                '''CREATE TABLE IF NOT EXISTS dmp_shop_items (
+                       id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       run_id INTEGER NOT NULL DEFAULT 0,
+                       end_date TEXT NOT NULL, period INTEGER NOT NULL,
+                       item_id TEXT, row_json TEXT NOT NULL DEFAULT '{}')''')
+            connection.execute(
+                '''INSERT INTO dmp_shop_items (end_date, period, item_id)
+                   VALUES ('2026-11-01', 7, 'item-1')''')
+            connection.commit()
+
+        data = self.client.get('/api/collect/health').get_json()['data']
+        warnings = data['dependency_warnings']
+        shop_warning = next((w for w in warnings if w['source_key'] == 'dmp_shop'), None)
+        self.assertIsNotNone(shop_warning, '停采的 dmp_shop 必须产出依赖告警')
+        # 下游消费者必须点名：只说「源断了」运维不知道要不要紧。
+        self.assertIn('复盘页-流量来源拆解', shop_warning['consumers'])
+        self.assertEqual(shop_warning['severity'], 'warning')
+        self.assertGreater(shop_warning['age_days'], shop_warning['fresh_days'])
+        # 未启用源不进 unhealthy —— 依赖告警是补充信息，不改变整体判定语义。
+        # 否则环境没登录 DMP 时整体永远是 degraded，真告警被淹没。
+        self.assertNotIn('dmp_shop',
+                         {row['source_key'] for row in _rows_marked_unhealthy(data)})
+
+    def test_fresh_unenabled_source_emits_no_dependency_warning(self):
+        """依赖源数据新鲜时不报：告警只为「停了」而发，不是常驻噪音。"""
+        from db import get_db
+        from datetime import date, timedelta
+
+        with get_db(self.app.config['DATABASE_PATH']) as connection:
+            connection.execute(
+                '''CREATE TABLE IF NOT EXISTS dmp_shop_items (
+                       id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       run_id INTEGER NOT NULL DEFAULT 0,
+                       end_date TEXT NOT NULL, period INTEGER NOT NULL,
+                       item_id TEXT, row_json TEXT NOT NULL DEFAULT '{}')''')
+            connection.execute(
+                '''INSERT INTO dmp_shop_items (end_date, period, item_id)
+                   VALUES (?, 7, 'item-1')''',
+                ((date.today() - timedelta(days=1)).isoformat(),))
+            connection.commit()
+
+        data = self.client.get('/api/collect/health').get_json()['data']
+        self.assertFalse(any(w['source_key'] == 'dmp_shop' for w in data['dependency_warnings']))
 
     def test_catalog_endpoint_exposes_source_contract(self):
         response = self.client.get('/api/collect/catalog')
         self.assertEqual(response.status_code, 200)
         sources = response.get_json()['data']['sources']
-        self.assertEqual(len(sources), 9)
+        self.assertEqual(len(sources), 11)
         sycm = next(item for item in sources if item['source_key'] == 'sycm_flow')
         self.assertEqual(sycm['publish_mode'], 'staging_atomic')
         self.assertIn('channel_name', sycm['fields'])
+        # 竞店新品监控是独立维度：与类目榜 sycm_market 分开登记，批次导入
+        new_item = next(item for item in sources if item['source_key'] == 'new_item')
+        self.assertEqual(new_item['publish_mode'], 'batch_import')
+        self.assertEqual(new_item['table'], 'new_item_snapshot')
+        self.assertIn('rank_in_store', new_item['fields'])
 
     def test_health_endpoint_marks_failed_run_as_degraded(self):
         from services.collector_run_service import create_run, update_run
@@ -64,15 +147,18 @@ class CollectorApiRunTests(unittest.TestCase):
         data = self.client.get('/api/collect/health').get_json()['data']
         by_key = {source['source_key']: source for source in data['sources']}
 
-        self.assertEqual(data['source_count'], 9)          # 仍然列出，不隐藏
-        disabled = {'dts_market', 'dmp_shop', 'dmp_competition'}
+        self.assertEqual(data['source_count'], 11)         # 仍然列出，不隐藏
+        disabled = {'dts_market', 'dmp_shop', 'dmp_competition', 'new_item'}
         for key in disabled:
             self.assertFalse(by_key[key]['enabled'])
         self.assertTrue(all(source['enabled'] for key, source in by_key.items()
                             if key not in disabled))
 
-        # 夹具里没有任何采集记录：启用的源都算 unhealthy，未启用的那个不算
-        enabled = [source for source in data['sources'] if source['enabled']]
+        # 夹具里没有任何采集记录：启用的源都算 unhealthy，未启用的那个不算。
+        # 补充源（bi_wide）与 bi_daily 共用 daily_data，只做可见性展示，
+        # 也不计入 unhealthy —— 否则同一张表会被判两次。
+        enabled = [source for source in data['sources']
+                   if source['enabled'] and not source.get('supplementary')]
         self.assertEqual(data['unhealthy_count'], len(enabled))
         self.assertEqual(data['status'], 'degraded')
 

@@ -6,6 +6,22 @@
 .promotion-alert-dialog .modal-form__body { max-height: min(620px, calc(100dvh - 180px)); }
 .promotion-product-identity { min-width: 220px; max-width: 360px; }
 .promotion-table { min-width: 760px; }
+
+/* ---- 智效引擎式两级分组表头（TmallUI.table 工厂输出，仅 columns 带 group 时出现） ---- */
+.ui-data-table__group-row th { padding: var(--space-2) var(--space-1); border-bottom: 1px solid var(--border-default); background: var(--surface-muted); color: var(--text-secondary); font-size: var(--font-size-meta); font-weight: 600; text-align: center; white-space: nowrap; }
+.ui-data-table thead[data-grouped] tr:nth-child(2) th { border-top: 0; }
+.ui-data-table__group-row th + th { border-left: 1px solid var(--border-default); }
+
+/* ---- 处理优先级徽章 ---- */
+.priority-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: var(--font-size-meta); font-weight: 600; line-height: 1.6; white-space: nowrap; }
+.priority-badge[data-level="高"] { background: var(--danger-tint); color: var(--danger-text); }
+.priority-badge[data-level="中"] { background: var(--warning-tint); color: var(--warning-text); }
+.priority-badge[data-level="低"] { background: var(--surface-muted); color: var(--text-secondary); }
+
+/* ---- 显示盈亏：利润行着色 ---- */
+.promotion-table tr.is-loss td { background: var(--danger-tint); }
+.promotion-table tr.is-profit td { background: var(--success-tint); }
+
 .promotion-subviews { margin-top: 20px; }
 .promotion-subviews .ui-panel { min-width: 0; }
 .promotion-drill { margin-top: 20px; }

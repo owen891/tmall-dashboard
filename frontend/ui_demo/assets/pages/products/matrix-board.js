@@ -4,8 +4,8 @@
   /** 货品矩阵地图（products 页）：四象限散点 + 分层统计卡。
    *
    *  数据源 GET /api/product-overview/matrix（period/category 由 api.js 品类联动注入）。
-   *  口径（2026-10-02 拍板）：费比 = 花费÷GSV；引流款 ≥30%、利润款 <10%、动销款 0；
-   *  亏损与角色正交（loss 标志）。X 轴=费比（30%/10% 参考线），Y 轴=访客占比，
+   *  口径（2026-10-28 起）：净费比 = 花费÷净销售额；引流款 ≥30%、利润款 <10%、动销款 0；
+   *  亏损与角色正交（loss 标志）。X 轴=净费比（30%/10% 参考线），Y 轴=访客占比，
    *  气泡面积=净销售额，颜色=分层。只渲染净销 TOP N 气泡，其余进统计卡。
    */
 
@@ -29,7 +29,7 @@
       const width = 640;
       const height = 360;
       const pad = 40;
-      const maxRatio = Math.max(0.5, Math.min(...[1.0], Math.max(...items.map(i => i.ad_ratio || 0), 0.35)));
+      const maxRatio = Math.max(0.5, Math.min(...[1.0], Math.max(...items.map(i => i.net_expense_ratio || 0), 0.35)));
       const maxVisitors = Math.max(...items.map(i => i.visitors || 0), 1);
       const maxNet = Math.max(...items.map(i => i.net_sales || 0), 1);
       const scaleX = (v) => pad + (Math.min(v, maxRatio) / maxRatio) * (width - pad * 2);
@@ -39,8 +39,8 @@
       svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
       svg.setAttribute('style', 'width:100%;height:auto');
 
-      // 参考线：费比 30% / 10%（XMind 三分法阈值）
-      [[0.30, '费比 30%'], [0.10, '费比 10%']].forEach(([ratio, label]) => {
+      // 参考线：净费比 30% / 10%（XMind 三分法阈值）
+      [[0.30, '净费比 30%'], [0.10, '净费比 10%']].forEach(([ratio, label]) => {
         const x = scaleX(ratio);
         const line = document.createElementNS(svgNS, 'line');
         line.setAttribute('x1', x); line.setAttribute('y1', pad);
@@ -59,7 +59,7 @@
       const top = items.slice().sort((a, b) => (b.net_sales || 0) - (a.net_sales || 0)).slice(0, 60);
       const visitorTotal = items.reduce((sum, i) => sum + (i.visitors || 0), 0) || 1;
       top.forEach((item) => {
-        const ratio = item.ad_ratio === null || item.ad_ratio === undefined ? 0 : item.ad_ratio;
+        const ratio = item.net_expense_ratio === null || item.net_expense_ratio === undefined ? 0 : item.net_expense_ratio;
         const share = (item.visitors || 0) / visitorTotal;
         const r = 4 + Math.sqrt(Math.max(item.net_sales || 0, 0) / maxNet) * 14;
         const circle = document.createElementNS(svgNS, 'circle');
@@ -70,7 +70,7 @@
         circle.setAttribute('fill-opacity', '0.45');
         circle.setAttribute('stroke', SEGMENT_COLORS[item.segment] || '#d1d5db');
         const title = document.createElementNS(svgNS, 'title');
-        title.textContent = `${item.title}\n${item.segment}${item.loss ? ' · 亏损' : ''}\n费比 ${(ratio * 100).toFixed(1)}% · 净销 ${Math.round(item.net_sales).toLocaleString()} · 访客占比 ${(share * 100).toFixed(2)}%`;
+        title.textContent = `${item.title}\n${item.segment}${item.loss ? ' · 亏损' : ''}\n净费比 ${(ratio * 100).toFixed(1)}% · 净销 ${Math.round(item.net_sales).toLocaleString()} · 访客占比 ${(share * 100).toFixed(2)}%`;
         circle.append(title);
         svg.append(circle);
       });
@@ -90,7 +90,7 @@
           <div style="display:flex;gap:12px;font-size:11px;color:var(--text-secondary);margin-top:2px">
             <span>净销 ${fmtMoney(entry.net_sales)}（${fmtPct(entry.net_sales_share)}）</span>
             <span>花费 ${fmtMoney(entry.ad_spend)}</span>
-            <span>均费比 ${entry.avg_ad_ratio === null || entry.avg_ad_ratio === undefined ? '--' : (entry.avg_ad_ratio * 100).toFixed(1) + '%'}</span>
+            <span>均净费比 ${entry.avg_net_expense_ratio === null || entry.avg_net_expense_ratio === undefined ? '--' : (entry.avg_net_expense_ratio * 100).toFixed(1) + '%'}</span>
           </div>
         </div>`;
       }).join('');
@@ -121,7 +121,7 @@
           return;
         }
         if (status) {
-          status.textContent = `${boardData.month} · ${boardData.items.length} 款在图口径内 · ${boardData.caliber.ad_ratio}`;
+          status.textContent = `${boardData.month} · ${boardData.items.length} 款在图口径内 · ${boardData.caliber.net_expense_ratio}`;
         }
         if (scatter) scatter.replaceChildren(svgScatter(boardData.items));
         if (statsNode) statsNode.innerHTML = renderStats(boardData.stats);

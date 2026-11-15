@@ -27,6 +27,36 @@ import time
 import urllib.error
 import urllib.request
 
+# 采集公共模块在 collectors/（ego 端口协商、CDP 端口解析）。
+_COLLECTORS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "collectors")
+if _COLLECTORS_DIR not in sys.path:
+    sys.path.append(_COLLECTORS_DIR)
+
+import cdp_endpoint  # noqa: E402
+import ego_space  # noqa: E402
+
+
+def _open_tab_in_space(url: str) -> str | None:
+    """在 ego 采集空间（tmall-collect）开页面，返回 targetId；CLI 不可用返回 None。
+
+    2026-11-03 用户反馈「不要影响我正常使用浏览器」：裸 CDP 的 Target.createTarget
+    开出的标签不属于任何 task space，会落到用户窗口里。这里先走 ego 自己的空间。
+    """
+    try:
+        if ego_space.available():
+            return ego_space.page_for(url)["target_id"]
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ego_space 开页失败，退回 CDP] {exc}", flush=True)
+    return None
+
+
+def _live_port() -> int:
+    """解析当前采集浏览器端口；解析不出来返回 0（调用方按 CDP_UNREACHABLE 处理）。"""
+    try:
+        return int(cdp_endpoint.port(0) or 0)
+    except Exception:
+        return 0
+
 # (key, host, 需要打开的完整 URL, 判定「已存在」用的 URL 片段)
 _BI_HOST = os.environ.get("TMALL_BI_HOST", "")
 
@@ -34,7 +64,11 @@ REQUIRED_TABS = (
     ("sycm", "sycm.taobao.com", "https://sycm.taobao.com/portal/home.htm", "sycm.taobao.com"),
     ("alimama", "one.alimama.com", "https://one.alimama.com/index.html", "one.alimama.com"),
     # BI 租户域名是部署私有配置（公开源码不携带），经 TMALL_BI_HOST 注入。
-    *((("bi", _BI_HOST, f"https://{_BI_HOST}/workTable/productOverview", _BI_HOST),) if _BI_HOST else ()),
+    # 匹配串必须带 /workTable/productOverview：只匹配 host 时，登录态失效被重定向到
+    # /login 的标签页也算「已存在」，于是永远不补开，CDP 兜底必然失败
+    # （2026-10-30 实测：existing=["bi"] 但实际停在 /login，BI 日度两个源全灭）。
+    *((("bi", _BI_HOST, f"https://{_BI_HOST}/workTable/productOverview",
+        f"{_BI_HOST}/workTable/productOverview"),) if _BI_HOST else ()),
 )
 
 MAX_TABS_PER_HOST = 4
@@ -71,10 +105,14 @@ def _call(ws, method: str, params: dict | None = None, session: str | None = Non
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Open missing collector tabs over CDP")
-    parser.add_argument("--port", type=int, default=9223)
+    parser.add_argument("--port", type=int, default=0,
+                        help="CDP port; 0 = resolve the live collector endpoint (ego)")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--json", action="store_true", help="machine-readable result")
     args = parser.parse_args(argv)
+
+    if args.port <= 0:
+        args.port = _live_port()
 
     base = f"http://{args.host}:{args.port}"
     try:
@@ -110,11 +148,13 @@ def main(argv=None) -> int:
             capped.append(key)
             continue
         try:
-            if browser_ws is None:
-                browser_ws = _connect(version["webSocketDebuggerUrl"])
-            result = _call(browser_ws, "Target.createTarget",
-                           {"url": url, "background": True}, call_id=call_id)
-            target_id = result.get("result", {}).get("targetId")
+            target_id = _open_tab_in_space(url)
+            if target_id is None:
+                if browser_ws is None:
+                    browser_ws = _connect(version["webSocketDebuggerUrl"])
+                result = _call(browser_ws, "Target.createTarget",
+                               {"url": url, "background": True}, call_id=call_id)
+                target_id = result.get("result", {}).get("targetId")
             if target_id:
                 opened.append(key)
                 urls.append(url)

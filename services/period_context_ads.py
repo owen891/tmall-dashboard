@@ -360,23 +360,30 @@ def _ads_channel_totals(conn, start, end, category_label=None):
         if not rows:
             return {'groups': [], 'source': source, 'sample_days': 0,
                     'missing_inputs': ['promotion_category_scope' if category_label else 'promotion_channel_scope']}
-        # 花费占比分母：全店 = campaign 渠道总和（覆盖完整）；按品类 = 该品类商品级
-        # 花费合计（grain='product' channel='全部'，与货品榜同源）——渠道分子不含
-        # 多商品全站计划，占比是下界，partial 文案里已说明。
+        # 花费/成交占比的分母。全店口径 rows 已覆盖全部渠道，用行合计即可。
+        # 按品类口径 rows 只覆盖「creative 明细 + 单商品全站计划的精确归因」，
+        # 多商品全站计划没有商品级明细 → 行合计**小于**品类真实总量。若拿行合计
+        # 当分母，每个渠道的占比都会被系统性放大（本期合计 188,616 vs 真实
+        # 221,569，高估约 17%）。因此品类口径一律改用「商品级 channel='全部' 行」
+        # 作分母，并把差额作为「未归因」显式回传，让占比可校验到 100%。
         total_spend = sum(float(row.get('ad_spend') or 0) for row in rows)
+        total_payment = sum(float(row.get('attributed_payment') or 0) for row in rows)
         if category_label:
             row = conn.execute(
-                '''SELECT SUM(f.ad_spend) FROM promotion_daily_facts f
+                '''SELECT SUM(f.ad_spend) AS ad_spend,
+                          SUM(f.attributed_payment_amount) AS attributed_payment
+                   FROM promotion_daily_facts f
                    LEFT JOIN products p ON p.product_id = f.product_id
                    WHERE f.date BETWEEN ? AND ? AND f.grain = 'product' AND f.channel = '全部'
                      AND (p.shop_label = ? OR instr(',' || p.shop_label || ',', ',' || ? || ',') > 0)''',
                 [start, end, category_label, category_label],
             ).fetchone()
-            if row and row[0]:
-                total_spend = float(row[0])
+            if row and row['ad_spend']:
+                total_spend = float(row['ad_spend'])
+            if row and row['attributed_payment']:
+                total_payment = float(row['attributed_payment'])
         by_channel = {row['channel']: dict(row) for row in rows}
         groups = []
-        total_payment = sum(float(row.get('attributed_payment') or 0) for row in rows)
 
         def col(key):
             return sum(float(by_channel[c].get(key) or 0) for c in channels if c in by_channel)
@@ -398,15 +405,26 @@ def _ads_channel_totals(conn, start, end, category_label=None):
                 'payment_buyers': int(col('payment_buyers')),
                 'roi': (round(payment / spend, 4) if spend else None),
                 'spend_share': (round(spend / total_spend, 6) if total_spend else None),
-                # 按品类时只覆盖部分渠道（多商品全站计划无明细），成交占比分母不全
-                # → 不给占比，避免误导。
-                'payment_share': (None if partial
-                                  else (round(payment / total_payment, 6) if total_payment else None)),
+                # 分母是品类真实总量（含未归因），所以占比是**下界**而不是虚高值。
+                'payment_share': (round(payment / total_payment, 6) if total_payment else None),
                 **_channel_derived_metrics(spend, payment, col('direct_payment'), col('cart_adds'),
                                            col('new_buyers'), col('clicks'), col('payment_buyers')),
             })
         sample_days = max((int(row.get('sample_days') or 0) for row in rows), default=0)
         result = {'groups': groups, 'source': source, 'sample_days': sample_days}
+        # 未归因残差：品类真实总量 − 渠道行合计。这部分是多商品全站计划等无商品级
+        # 明细的推广，无法按渠道拆分；显式给成一行，读者才能把占比加起来核对。
+        covered_spend = sum(float(group.get('ad_spend') or 0) for group in groups)
+        covered_payment = sum(float(group.get('attributed_payment') or 0) for group in groups)
+        if total_payment and covered_payment < total_payment:
+            residual_payment = total_payment - covered_payment
+            if residual_payment > max(1.0, 0.005 * total_payment):
+                result['unattributed_payment'] = round(residual_payment, 2)
+                result['unattributed_payment_share'] = round(residual_payment / total_payment, 6)
+        if total_spend and covered_spend < total_spend:
+            residual_spend = total_spend - covered_spend
+            if residual_spend > max(1.0, 0.005 * total_spend):
+                result['unattributed_spend'] = round(residual_spend, 2)
         if partial:
             result['partial'] = True
             result['missing_inputs'] = ['promotion_channel_all_site_scope']
@@ -420,15 +438,18 @@ def _ads_block(conn, current, prev, period, compare_range, category_label=None):
         return {
             'ad_spend': source.get('ad_spend'),
             'roi': source.get('roi'),
-            'ad_ratio': source.get('ad_ratio'),
+            # 全项目统一口径：净费比 = 推广花费 ÷ 净销售额。旧 ad_ratio（÷GSV）已下线，
+            # 与汇总表「推广数据」组、指标卡同名同源，避免两处口径漂移。
+            'net_expense_ratio': source.get('net_expense_ratio'),
         }
     cur = pick(current)
     pre = pick(prev)
     delta = {}
     if cur['ad_spend'] is not None and pre['ad_spend']:
         delta['ad_spend_change'] = round((cur['ad_spend'] - pre['ad_spend']) / abs(pre['ad_spend']) * 100, 1)
-    if cur['ad_ratio'] is not None and pre['ad_ratio'] is not None:
-        delta['ad_ratio_delta_pt'] = round((cur['ad_ratio'] - pre['ad_ratio']) * 100, 2)
+    if cur['net_expense_ratio'] is not None and pre['net_expense_ratio'] is not None:
+        delta['net_expense_ratio_delta_pt'] = round(
+            (cur['net_expense_ratio'] - pre['net_expense_ratio']) * 100, 2)
     if cur['roi'] is not None and pre['roi'] is not None:
         delta['roi_delta'] = round(cur['roi'] - pre['roi'], 2)
     # 汇总层直接 ROI（XMind「广告-汇总：增加直接 ROI 字段」）：
@@ -534,6 +555,220 @@ def _traffic_dimension(conn, period, compare, category_label=None):
         'missing_inputs': [] if has_source_facts else ['daily_data.traffic_source'],
         'source': 'daily_data',
     }
+
+def _sycm_shop_traffic_dimension(conn, period, compare, category_label=None):
+    """生意参谋「店铺流量来源」渠道树（全店唯一访客口径）。
+
+    为什么需要它：`_traffic_dimension` 读 daily_data，而 BI 日快照对
+    recommend/paid/organic 三列**从不赋值**（source_resolution_service 对
+    business_advisor 快照显式置 NULL），复盘页那三行长期是 `--`，只靠
+    「未归类来源」残差撑占比。sycm_flow_source_daily 有完整的店铺渠道树，
+    能让四行真正互斥、合计 100%。
+
+    口径（与生意参谋页面一致，勿改）：
+    - 平台流量（level=0，parent 为空）+ 广告流量 = 店铺总访客
+    - 平台流量下含 手淘搜索 / 手淘推荐 等 level=1 渠道
+    - 四行互斥分区：搜索 = 手淘搜索；推荐 = 手淘推荐；付费 = 广告流量（整棵子树）；
+      其他自然 = 平台流量 − 手淘搜索 − 手淘推荐
+      （实测 11-02~11-08 每天残差均为正，分区恒等式见 tests 用例）
+
+    品类限制（**必须向读者披露**）：这是店铺级表，没有商品维度，**无法按品类
+    过滤**。按品类看复盘时改用 `_sycm_item_traffic_dimension`（单品树），
+    两者口径不同，前端按返回的 `scope` 分别给提示文案。
+    """
+    try:
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sycm_flow_source_daily'"
+        ).fetchone():
+            return None
+
+        def aggregate(span):
+            row = conn.execute(
+                '''SELECT COUNT(DISTINCT stat_date) AS sample_days,
+                          SUM(CASE WHEN level = 0 AND channel_name = '平台流量'
+                                   THEN uv ELSE 0 END) AS platform,
+                          SUM(CASE WHEN level = 0 AND channel_name = '广告流量'
+                                   THEN uv ELSE 0 END) AS paid,
+                          SUM(CASE WHEN channel_name = '手淘搜索'
+                                    AND parent_channel = '平台流量'
+                                   THEN uv ELSE 0 END) AS search,
+                          SUM(CASE WHEN channel_name = '手淘推荐'
+                                    AND parent_channel = '平台流量'
+                                   THEN uv ELSE 0 END) AS recommend
+                   FROM sycm_flow_source_daily
+                   WHERE stat_date BETWEEN ? AND ?''',
+                (span['start'], span['end']),
+            ).fetchone()
+            return dict(row) if row else {}
+
+        current = aggregate(period)
+        if not current.get('sample_days') or current.get('platform') is None:
+            return None
+        baseline = aggregate(compare) if compare.get('available') else {}
+
+        def partition(row):
+            """四行互斥分区；平台流量缺失时整组不可用，不用 0 冒充。"""
+            if not row or row.get('platform') is None:
+                return None
+            platform = float(row.get('platform') or 0)
+            paid = float(row.get('paid') or 0)
+            search = float(row.get('search') or 0)
+            recommend = float(row.get('recommend') or 0)
+            # 其他自然 = 平台流量 − 搜索 − 推荐。实测恒为正；若渠道名或层级映射
+            # 失效导致为负，宁可返回 None 交下一层兜底，也不给负数。
+            other = platform - search - recommend
+            if other < 0:
+                return None
+            return {'search': search, 'recommend': recommend, 'paid': paid,
+                    'organic_other': other, 'total': platform + paid}
+
+        cur_parts = partition(current)
+        if not cur_parts or not cur_parts['total']:
+            return None
+        prev_parts = partition(baseline) if baseline else None
+
+        total = cur_parts['total']
+        items = []
+        for key in ('search', 'recommend', 'paid', 'organic_other'):
+            value = cur_parts[key]
+            previous = prev_parts[key] if prev_parts else None
+            items.append({
+                'key': key,
+                'value': round(value, 2),
+                'previous_value': (round(previous, 2) if previous is not None else None),
+                'change_rate': _rate_change(value, previous),
+                'share_of_visitors': (value / total) if total else None,
+            })
+
+        return {
+            'available': True,
+            'sample_days': int(current.get('sample_days') or 0),
+            'compare_sample_days': int(baseline.get('sample_days') or 0) if baseline else 0,
+            'period_days': period.get('total_days'),
+            'items': items,
+            # 四行本身就是完整分区，不再需要残差行。
+            'unclassified': None,
+            'missing_sources': [],
+            'totals': {'visitors': round(total, 2)},
+            'missing_inputs': [],
+            'source': 'sycm_flow_source_daily',
+            # 店铺级表没有商品维度：前端必须讲出来，否则读者会以为是品类口径。
+            'scope': 'shop',
+        }
+    except Exception:
+        _log.warning('sycm shop traffic unavailable', exc_info=True)
+        return None
+
+
+def _sycm_item_traffic_dimension(conn, period, compare, category_label=None):
+    """生意参谋「单品流量来源」按品类聚合（商品级、可跟随品类筛选）。
+
+    与 `_dmp_traffic_dimension` 的分工：达摩盘快照只有 period 为 7/30 且末日
+    精确对齐时才能用（实测 2026-10-25 之后停采），日常周复盘靠这张表。
+
+    口径（单品树：belong='farthest' 第一次访问来源、level=2 顶层渠道）：
+    - 搜索 = 手淘搜索；推荐 = 手淘推荐；
+    - 付费 = 效果广告（关键词推广/人群推广都在其下）+ 站外广告 + 内容广告
+      + 品牌广告等 level=2 广告类渠道（与 flow-source-live.js 的付费词表一致）；
+    - 其他自然 = 四行合计 − 搜索 − 推荐 − 付费。
+
+    已知偏差（必须披露，不能当全店口径用）：
+    - 采集器 `collect_sycm_item_flow_v6.py` 只抓 TOP 商品（实测每天 44 个单品，
+      当天 daily_data 有访客的商品是 400+），是**样本**不是全量；
+    - 单品流量来源是多触点口径，同一访客可计入多个渠道，四行之和不能与
+      daily_data 的 ipv 对账。故占比一律以「本表四行之和」为分母，并回传
+      `multi_touch=True` 与 `sample_items`，绝不拿 daily_data 访客当分母。
+    """
+    try:
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sycm_item_flow_source_daily'"
+        ).fetchone():
+            return None
+        # 与 flow-source-live.js:59-60 的付费/自然词表保持同一分类口径。
+        paid_channels = ('效果广告', '站外广告', '内容广告', '品牌广告')
+        # 「其他自然」必须排除付费渠道，否则 效果广告 会同时进 paid 和 other
+        # 被重复计数（占比仍自洽，但付费被算了两遍）。
+        excluded_channels = paid_channels + ('手淘搜索', '手淘推荐')
+
+        def aggregate(span):
+            paid_sql = ','.join('?' * len(paid_channels))
+            other_sql = ','.join('?' * len(excluded_channels))
+            join_sql, join_cond, join_params = '', '', []
+            if category_label:
+                join_sql = 'JOIN products p ON p.product_id = f.item_id'
+                join_cond = (" AND (p.shop_label = ?"
+                             " OR instr(',' || p.shop_label || ',', ',' || ? || ',') > 0)")
+                join_params = [category_label, category_label]
+            row = conn.execute(
+                f'''SELECT COUNT(DISTINCT f.stat_date) AS sample_days,
+                           COUNT(DISTINCT f.item_id) AS item_count,
+                           SUM(CASE WHEN f.channel_name = '手淘搜索' THEN f.uv ELSE 0 END) AS search,
+                           SUM(CASE WHEN f.channel_name = '手淘推荐' THEN f.uv ELSE 0 END) AS recommend,
+                           SUM(CASE WHEN f.channel_name IN ({paid_sql}) THEN f.uv ELSE 0 END) AS paid,
+                           SUM(CASE WHEN f.channel_name IN ({other_sql}) THEN 0 ELSE f.uv END) AS other
+                    FROM sycm_item_flow_source_daily f {join_sql}
+                    WHERE f.stat_date BETWEEN ? AND ? AND f.belong = 'farthest'
+                      AND f.level = 2 AND IFNULL(f.parent_channel, '') = ''{join_cond}''',
+                [*paid_channels, *excluded_channels, span['start'], span['end'], *join_params],
+            ).fetchone()
+            return dict(row) if row else {}
+
+        current = aggregate(period)
+        if not current.get('sample_days') or not current.get('item_count'):
+            return None
+        baseline = aggregate(compare) if compare.get('available') else {}
+
+        def partition(row):
+            if not row or not row.get('sample_days'):
+                return None
+            parts = {key: float(row.get(key) or 0)
+                     for key in ('search', 'recommend', 'paid', 'other')}
+            total = sum(parts.values())
+            if not total:
+                return None
+            parts['total'] = total
+            return parts
+
+        cur_parts = partition(current)
+        if not cur_parts:
+            return None
+        prev_parts = partition(baseline) if baseline else None
+
+        total = cur_parts['total']
+        items = []
+        for key in ('search', 'recommend', 'paid', 'organic_other'):
+            source_key = 'other' if key == 'organic_other' else key
+            value = cur_parts[source_key]
+            previous = prev_parts[source_key] if prev_parts else None
+            items.append({
+                'key': key,
+                'value': round(value, 2),
+                'previous_value': (round(previous, 2) if previous is not None else None),
+                'change_rate': _rate_change(value, previous),
+                'share_of_visitors': (value / total) if total else None,
+            })
+
+        return {
+            'available': True,
+            'sample_days': int(current.get('sample_days') or 0),
+            'compare_sample_days': int(baseline.get('sample_days') or 0) if baseline else 0,
+            'period_days': period.get('total_days'),
+            'items': items,
+            'unclassified': None,
+            'missing_sources': [],
+            'totals': {'visitors': round(total, 2)},
+            'missing_inputs': [],
+            'source': 'sycm_item_flow_source_daily',
+            'scope': 'category' if category_label else 'shop',
+            # TOP 样本 + 多触点口径，前端必须显式说明，否则读者会拿这里的
+            # 合计当全店访客。
+            'multi_touch': True,
+            'sample_items': int(current.get('item_count') or 0),
+        }
+    except Exception:
+        _log.warning('sycm item traffic unavailable', exc_info=True)
+        return None
+
 
 def _dmp_traffic_dimension(conn, period, compare, category_label=None):
     """达摩盘单品快照的流量来源（商品级，可按品类过滤）。
@@ -844,7 +1079,7 @@ def _promotion_dimension(conn, period, compare, category_label=None):
 def _product_trend(conn, product_id, weeks=8, category_label=None, grain='week', shop_id=None):
     """单商品近 N 个完整周期（周复盘=月内分周，月复盘=自然月）的趋势序列。
 
-    grain='week'：月内分周口径（W1 从 1 号到第一个周日），聚合 daily_data；
+    grain='week'：月内分周口径（W1 从 1 号到 8 号，之后每 8 天一段），聚合 daily_data；
     grain='month'：自然月口径，直接读 BI 月度快照 monthly_data（与生命周期分析
     同源）——日导入可能只有最近几个月，商品的完整历史在快照里。
     只统计已结束的周期，进行中的周/月不纳入；比率列与货品榜口径一致。
@@ -893,8 +1128,9 @@ def _product_trend(conn, product_id, weeks=8, category_label=None, grain='week',
                     'payment_qty': round(float(snapshot['payment_qty'] or 0), 0),
                     'aov': (round(float(snapshot['avg_order_value']), 2) if snapshot['avg_order_value'] is not None else None),
                     'ad_spend': round(ad_spend, 2),
-                    # 快照没有 ad_ratio 列，与榜单口径一致：花费 ÷ 销售额。
-                    'ad_ratio': (round(ad_spend / gsv, 6) if gsv else None),
+                    # 快照没有费比列，按全项目统一口径现算：花费 ÷ 净销售额。
+                    'net_expense_ratio': (round(ad_spend / float(snapshot['net_sales']), 6)
+                                          if snapshot['net_sales'] else None),
                     'operating_profit': (round(float(snapshot['operating_profit']), 2) if snapshot['operating_profit'] is not None else None),
                     'profit_rate': (round(float(snapshot['profit_rate']), 6) if snapshot['profit_rate'] is not None else None),
                 })
@@ -954,7 +1190,7 @@ def _product_trend(conn, product_id, weeks=8, category_label=None, grain='week',
                     'payment_qty': round(float(row['payment_qty'] or 0), 0),
                     'aov': round(gsv / buyers, 2) if buyers else None,
                     'ad_spend': round(ad_spend, 2),
-                    'ad_ratio': round(ad_spend / gsv, 6) if gsv else None,
+                    'net_expense_ratio': round(ad_spend / net_sales, 6) if net_sales else None,
                     'operating_profit': round(float(row['operating_profit'] or 0), 2),
                     'profit_rate': (round(float(row['operating_profit'] or 0) / net_sales, 6) if net_sales else None),
                 })

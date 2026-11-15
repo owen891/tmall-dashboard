@@ -53,9 +53,9 @@ class PeriodReviewsTests(unittest.TestCase):
             connection.executemany(
                 'INSERT INTO daily_data (product_id, date) VALUES (?, ?)',
                 [
-                    ('period-options-a', '2026-09-14'),
-                    ('period-options-b', '2026-09-20'),
-                    ('period-options-c', '2026-09-21'),
+                    ('period-options-a', '2026-09-17'),
+                    ('period-options-b', '2026-09-24'),
+                    ('period-options-c', '2026-09-25'),
                     ('period-options-d', '2026-08-31'),
                 ],
             )
@@ -65,9 +65,9 @@ class PeriodReviewsTests(unittest.TestCase):
         months = self.client.get('/api/period-reviews/period-options?period_type=month').get_json()['data']['options']
         self.assertEqual(weeks[0], {
             'key': '2026-09-W4',
-            'label': '2026年9月第4周（09-21 ~ 09-27）',
-            'start': '2026-09-21',
-            'end': '2026-09-27',
+            'label': '2026年9月第4周（09-25 ~ 09-30）',
+            'start': '2026-09-25',
+            'end': '2026-09-30',
         })
         self.assertIn('2026-09-W3', [item['key'] for item in weeks])
         self.assertEqual(months[0]['key'], '2026-09')
@@ -88,7 +88,7 @@ class PeriodReviewsTests(unittest.TestCase):
                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 [
                     ('verify-week', 'verify-product', 'increase_sales', '周来源', 'image_change', '周动作',
-                     'payment_amount', 'pending_review', '2026-09-14', 7, 'week', '2026-09-W3', 'week', '2026-09-W4', 'product_decline', 1),
+                     'payment_amount', 'pending_review', '2026-09-17', 7, 'week', '2026-09-W3', 'week', '2026-09-W4', 'product_decline', 1),
                     ('verify-month', 'verify-product', 'increase_sales', '月来源', 'image_change', '月动作',
                      'payment_amount', 'pending_review', '2026-08-31', 7, 'month', '2026-08', 'month', '2026-09', 'product_decline', 1),
                 ],
@@ -116,7 +116,7 @@ class PeriodReviewsTests(unittest.TestCase):
                     ('scope-current', 'scope-product', 'increase_sales', '本期', 'image_change', '本期动作',
                      'payment_amount', 'pending_execution', '2026-09-18', 7, 'week', '2026-09-W3', None, None, 1),
                     ('scope-future', 'scope-product', 'increase_sales', '未来', 'image_change', '未来动作',
-                     'payment_amount', 'pending_execution', '2026-09-21', 7, 'week', '2026-09-W4', None, None, 1),
+                     'payment_amount', 'pending_execution', '2026-09-25', 7, 'week', '2026-09-W4', None, None, 1),
                     ('scope-wrong-date', 'scope-product', 'increase_sales', '错期', 'image_change', '错期动作',
                      'payment_amount', 'pending_execution', '2026-09-18', 7, 'month', '2026-09', None, None, 1),
                 ],
@@ -138,7 +138,7 @@ class PeriodReviewsTests(unittest.TestCase):
                        source_period_type, source_period_key, version
                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 ('late-plan', 'late-plan-product', 'increase_sales', '复盘来源', 'image_change', '复盘后执行',
-                 'payment_amount', 'pending_execution', '2026-09-22', 7, 'week', '2026-09-W3', 1),
+                 'payment_amount', 'pending_execution', '2026-09-26', 7, 'week', '2026-09-W3', 1),
             )
             connection.commit()
 
@@ -159,7 +159,7 @@ class PeriodReviewsTests(unittest.TestCase):
             'action_type': 'image_change',
             'action_detail': '更新主图并观察转化',
             'target_metric': 'payment_amount',
-            'planned_at': '2026-09-22',
+            'planned_at': '2026-09-26',
             'observer_window_days': 7,
             'source_period_type': 'week',
             'source_period_key': '2026-09-W3',
@@ -175,7 +175,7 @@ class PeriodReviewsTests(unittest.TestCase):
         for status in ('pending_execution', 'executing', 'observing'):
             transitioned = self.client.post(
                 f"/api/actions/{action['id']}/transition",
-                json={'status': status, 'version': action['version'], **({'executed_at': '2026-09-22'} if status == 'observing' else {})},
+                json={'status': status, 'version': action['version'], **({'executed_at': '2026-09-26'} if status == 'observing' else {})},
             )
             self.assertEqual(transitioned.status_code, 200)
             action = transitioned.get_json()['data']
@@ -363,7 +363,7 @@ class PeriodReviewsTests(unittest.TestCase):
                 '''INSERT INTO daily_data
                        (product_id, date, payment_amount, refund_amount, net_sales, ad_spend, operating_profit)
                    VALUES (?, ?, ?, ?, ?, ?, ?)''',
-                ('target-row-product', '2026-09-14', 1200, 200, 1000, 250, 120),
+                ('target-row-product', '2026-09-17', 1200, 200, 1000, 250, 120),
             )
             connection.commit()
 
@@ -423,17 +423,16 @@ class PeriodReviewsTests(unittest.TestCase):
             },
         )
 
-        # 时间进度 = 周期结束日 / 当月天数：W3 结束于 9/20，9 月 30 天 → 20/30。
-        self.assertAlmostEqual(context['period']['time_progress'], 20 / 30, places=6)
+        # 时间进度 = 周期结束日 / 当月天数：W3 结束于 9/24，9 月 30 天 → 24/30。
+        self.assertAlmostEqual(context['period']['time_progress'], 24 / 30, places=6)
 
     def test_month_time_progress_matches_excel_weeks(self):
-        """时间进度按「周期结束日 / 当月天数」算（用户经营目标表实测口径）。"""
+        """时间进度按「周期结束日 / 当月天数」算（结束日/当月天数，不看 today）。"""
         expected = {
-            '2026-09-W1': 6 / 30,
-            '2026-09-W2': 13 / 30,
-            '2026-09-W3': 20 / 30,
-            '2026-09-W4': 27 / 30,
-            '2026-09-W5': 30 / 30,
+            '2026-09-W1': 8 / 30,
+            '2026-09-W2': 16 / 30,
+            '2026-09-W3': 24 / 30,
+            '2026-09-W4': 30 / 30,
         }
         for period_key, want in expected.items():
             context = self.client.get(
@@ -445,7 +444,7 @@ class PeriodReviewsTests(unittest.TestCase):
 
     def test_partial_save_keeps_existing_targets(self):
         """只改段落文字的局部保存不能把已录入的目标清空。"""
-        first = self.client.put('/api/period-reviews/week/2026-09-W5', json={
+        first = self.client.put('/api/period-reviews/week/2026-09-W4', json={
             'reviewer': 'operator',
             'target_amount': 111,
             'target_profit': 22,
@@ -457,7 +456,7 @@ class PeriodReviewsTests(unittest.TestCase):
         self.assertEqual(first.status_code, 200)
         first.close()
 
-        response = self.client.put('/api/period-reviews/week/2026-09-W5', json={
+        response = self.client.put('/api/period-reviews/week/2026-09-W4', json={
             'reviewer': 'operator',
             'sections': {'performance': {'text': '只更新段落'}},
         })
@@ -497,7 +496,7 @@ class PeriodReviewsTests(unittest.TestCase):
 
     def test_empty_target_is_stored_as_null_not_zero(self):
         """没填的目标要存 NULL，否则会被当成 0 目标算出无穷大达成率。"""
-        response = self.client.put('/api/period-reviews/week/2026-08-W5', json={
+        response = self.client.put('/api/period-reviews/week/2026-08-W4', json={
             'reviewer': 'operator',
             'target_amount': '',
             'target_profit': None,
@@ -652,7 +651,7 @@ class PeriodReviewsTests(unittest.TestCase):
                 self.assertEqual(payload['details']['allowed_statuses'], ['draft', 'final'])
 
         # 内容齐全也不能绕过白名单（否则「特权状态」只是换个名字）。
-        complete = self.client.put('/api/period-reviews/week/2026-09-W5', json={
+        complete = self.client.put('/api/period-reviews/week/2026-09-W4', json={
             'reviewer': 'operator', 'status': 'published',
             'sections': self._complete_sections('W5'),
         })
@@ -711,8 +710,8 @@ class PeriodReviewsTests(unittest.TestCase):
         self.assertIn('daily_data', payload['missing_inputs'])
         context = payload['data']['context']
         self.assertFalse(context['metrics']['has_data'])
-        self.assertEqual(context['period']['start'], '2026-09-14')
-        self.assertEqual(context['period']['end'], '2026-09-20')
+        self.assertEqual(context['period']['start'], '2026-09-17')
+        self.assertEqual(context['period']['end'], '2026-09-24')
         self.assertIsNone(context['target_path']['target'])
         self.assertEqual(context['products']['top'], [])
         self.assertEqual(context['alerts'], [])
@@ -732,8 +731,8 @@ class PeriodReviewsTests(unittest.TestCase):
                 '''INSERT INTO sycm_market_rival_shop
                    (stat_date, shop_id, shop_name, uv, pay_buyer_count, pay_rate)
                    VALUES (?, 'shop-1', '核心竞店', 100, 10, 0.1)''',
-                [(f'2026-09-{day:02d}',) for day in range(14, 19)]
-                + [(f'2026-09-{day:02d}',) for day in range(7, 14)],
+                [(f'2026-09-{day:02d}',) for day in range(17, 22)]
+                + [(f'2026-09-{day:02d}',) for day in range(9, 14)],
             )
             connection.commit()
 
@@ -853,9 +852,9 @@ class PeriodReviewsTests(unittest.TestCase):
                         ad_spend, ipv, buyers, payment_conversion)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 [
-                    ('P-1', '2026-09-14', 1000, 900, 100, 200, 500, 50, 0.1),
-                    ('P-1', '2026-09-15', 2000, 1800, 100, 200, 500, 100, 0.2),
-                    ('P-1', '2026-09-07', 500, 450, 50, 100, 250, 25, 0.1),
+                    ('P-1', '2026-09-17', 1000, 900, 100, 200, 500, 50, 0.1),
+                    ('P-1', '2026-09-18', 2000, 1800, 100, 200, 500, 100, 0.2),
+                    ('P-1', '2026-09-09', 500, 450, 50, 100, 250, 25, 0.1),
                 ],
             )
             connection.commit()
@@ -870,7 +869,7 @@ class PeriodReviewsTests(unittest.TestCase):
         self.assertTrue(context['metrics']['has_data'])
         self.assertEqual(context['metrics']['coverage']['status'], 'partial')
         self.assertEqual(context['metrics']['coverage']['observed_days'], 2)
-        self.assertEqual(context['metrics']['coverage']['expected_days'], 7)
+        self.assertEqual(context['metrics']['coverage']['expected_days'], 8)
         self.assertEqual(context['metrics']['current']['gsv'], 3000)
         self.assertEqual(context['metrics']['current']['visitors'], 1000)
         self.assertAlmostEqual(context['metrics']['current']['conversion'], 0.15)
@@ -884,7 +883,9 @@ class PeriodReviewsTests(unittest.TestCase):
         self.assertIsNone(context['target_path']['achieved_rate'])
         metric_keys = {item['key'] for item in context['metrics']['items']}
         self.assertIn('gsv', metric_keys)
-        self.assertIn('ad_ratio', metric_keys)
+        # 费比口径 2026-10-28 全项目统一为净费比（推广花费 ÷ 净销售额），GSV 口径的 ad_ratio 已下线。
+        self.assertIn('net_expense_ratio', metric_keys)
+        self.assertNotIn('ad_ratio', metric_keys)
 
     def test_category_breakdown_and_matrix_endpoints_return_rows(self):
         """回归：period_matrix 拆分后曾漏 import date，两个端点在真实库上集体 500。"""
@@ -898,8 +899,8 @@ class PeriodReviewsTests(unittest.TestCase):
                    (product_id, date, payment_amount, ipv, buyers)
                    VALUES (?, ?, ?, ?, ?)''',
                 [
-                    ('breakdown-product', '2026-09-14', 1000, 500, 50),
-                    ('breakdown-product', '2026-09-15', 2000, 800, 80),
+                    ('breakdown-product', '2026-09-17', 1000, 500, 50),
+                    ('breakdown-product', '2026-09-18', 2000, 800, 80),
                 ],
             )
             connection.commit()
@@ -935,7 +936,7 @@ class PeriodReviewsTests(unittest.TestCase):
             connection.execute(
                 '''INSERT INTO daily_data (product_id, date, payment_amount, ipv, buyers, search_ipv)
                    VALUES (?, ?, ?, ?, ?, ?)''',
-                ('dmp-in', '2026-09-14', 1000, 100, 10, 40),
+                ('dmp-in', '2026-09-17', 1000, 100, 10, 40),
             )
             rows = [
                 # 标品：ipv=1000，搜索300 推荐200 付费250 → 其他自然 250
@@ -947,8 +948,8 @@ class PeriodReviewsTests(unittest.TestCase):
             ]
             connection.executemany(
                 '''INSERT INTO dmp_shop_items (run_id, end_date, period, item_id, title, row_json)
-                   VALUES (1, ?, 7, ?, ?, ?)''',
-                [('2026-09-20', pid, pid, _json.dumps(payload)) for pid, payload in rows],
+                   VALUES (1, ?, 8, ?, ?, ?)''',
+                [('2026-09-24', pid, pid, _json.dumps(payload)) for pid, payload in rows],
             )
             connection.commit()
 
@@ -957,7 +958,7 @@ class PeriodReviewsTests(unittest.TestCase):
         ).get_json()['data']['context']
         traffic = context['dimensions']['traffic']
         self.assertEqual(traffic['source'], 'dmp_shop_items')
-        self.assertEqual(traffic['snapshot_end_date'], '2026-09-20')
+        self.assertEqual(traffic['snapshot_end_date'], '2026-09-24')
         by_key = {item['key']: item for item in traffic['items']}
         self.assertEqual(by_key['search']['value'], 300)
         self.assertEqual(by_key['recommend']['value'], 200)
@@ -986,13 +987,13 @@ class PeriodReviewsTests(unittest.TestCase):
             connection.execute(
                 '''INSERT INTO daily_data (product_id, date, payment_amount, ipv, buyers, search_ipv)
                    VALUES (?, ?, ?, ?, ?, ?)''',
-                ('dmp-mis', '2026-09-14', 1000, 100, 10, 40),
+                ('dmp-mis', '2026-09-17', 1000, 100, 10, 40),
             )
-            # 7 天窗口但 end_date=09-17 ≠ 本周末日 09-20 → 不可用。
+            # period=8 但窗口末日 09-19 ≠ 本期末日 09-24 → 不可用。
             connection.execute(
                 '''INSERT INTO dmp_shop_items (run_id, end_date, period, item_id, title, row_json)
-                   VALUES (1, ?, 7, ?, ?, ?)''',
-                ('2026-09-17', 'dmp-mis', 'DMP Mis',
+                   VALUES (1, ?, 8, ?, ?, ?)''',
+                ('2026-09-19', 'dmp-mis', 'DMP Mis',
                  _json.dumps({'ipv': 1000, 'searchFreeIpv': 300, 'recommendFreeIpv': 200,
                               'paidIpv': 250, 'freeIpv': 700})),
             )
@@ -1015,8 +1016,8 @@ class PeriodReviewsTests(unittest.TestCase):
                     search_ipv, recommend_ipv, paid_ipv, organic_ipv)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 [
-                    ('dimension-product', '2026-09-14', 1000, 1000, 50, 400, 300, 200, 100),
-                    ('dimension-product', '2026-09-07', 800, 800, 40, 200, 300, 200, 100),
+                    ('dimension-product', '2026-09-17', 1000, 1000, 50, 400, 300, 200, 100),
+                    ('dimension-product', '2026-09-09', 800, 800, 40, 200, 300, 200, 100),
                 ],
             )
             connection.executemany(
@@ -1025,12 +1026,12 @@ class PeriodReviewsTests(unittest.TestCase):
                     ad_spend, attributed_payment_amount, impressions, clicks, payment_buyers)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 [
-                    ('2026-09-14', 'search', 'channel-search', 'Search', 'channel', 100, 400, 10000, 500, 40),
-                    ('2026-09-14', 'display', 'channel-display', 'Display', 'channel', 50, 100, 5000, 100, 8),
-                    ('2026-09-14', 'search', 'c1', 'Search Plan', 'campaign', 100, 400, 10000, 500, 40),
-                    ('2026-09-14', 'display', 'c2', 'Display Plan', 'campaign', 50, 100, 5000, 100, 8),
-                    ('2026-09-07', 'search', 'channel-search', 'Search', 'channel', 80, 320, 8000, 400, 32),
-                    ('2026-09-07', 'search', 'c1', 'Search Plan', 'campaign', 80, 320, 8000, 400, 32),
+                    ('2026-09-17', 'search', 'channel-search', 'Search', 'channel', 100, 400, 10000, 500, 40),
+                    ('2026-09-17', 'display', 'channel-display', 'Display', 'channel', 50, 100, 5000, 100, 8),
+                    ('2026-09-17', 'search', 'c1', 'Search Plan', 'campaign', 100, 400, 10000, 500, 40),
+                    ('2026-09-17', 'display', 'c2', 'Display Plan', 'campaign', 50, 100, 5000, 100, 8),
+                    ('2026-09-09', 'search', 'channel-search', 'Search', 'channel', 80, 320, 8000, 400, 32),
+                    ('2026-09-09', 'search', 'c1', 'Search Plan', 'campaign', 80, 320, 8000, 400, 32),
                 ],
             )
             connection.commit()
@@ -1067,8 +1068,8 @@ class PeriodReviewsTests(unittest.TestCase):
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 [
                     # 全店访客 1000，仅搜索 400 有值 → 未归类残差 600（60%）。
-                    ('traffic-residual', '2026-09-14', 1000, 1000, 50, 400, None, None, None),
-                    ('traffic-residual', '2026-09-15', 1000, 1000, 50, 600, None, None, None),
+                    ('traffic-residual', '2026-09-17', 1000, 1000, 50, 400, None, None, None),
+                    ('traffic-residual', '2026-09-18', 1000, 1000, 50, 600, None, None, None),
                 ],
             )
             connection.commit()
@@ -1100,7 +1101,7 @@ class PeriodReviewsTests(unittest.TestCase):
                    (product_id, date, payment_amount, ipv, buyers,
                     search_ipv, recommend_ipv, paid_ipv, organic_ipv)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-                ('traffic-complete', '2026-09-14', 1000, 1000, 50, 400, 300, 200, 100),
+                ('traffic-complete', '2026-09-17', 1000, 1000, 50, 400, 300, 200, 100),
             )
             connection.commit()
 
@@ -1113,6 +1114,183 @@ class PeriodReviewsTests(unittest.TestCase):
         known = sum((item['share_of_visitors'] or 0) for item in traffic['items'])
         self.assertAlmostEqual(known, 1.0, places=6)
 
+    def test_traffic_reports_fallback_reason_when_better_source_unavailable(self):
+        """降级必须可见：说明为什么没用上更完整的源。
+
+        2026-11-09 实测：dmp_shop 停采 15 天，复盘页从达摩盘静默退到
+        daily_data，三行恒空却无人察觉。源停采/窗口对不上时，页面必须讲清
+        「现在看的是哪个口径、上一档为什么没用上」，否则读者会以为是同一份数。
+        """
+        from db import get_db
+
+        with get_db(self.app.config['DATABASE_PATH']) as connection:
+            connection.execute(
+                '''CREATE TABLE IF NOT EXISTS dmp_shop_items (
+                       id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       run_id INTEGER NOT NULL DEFAULT 0,
+                       end_date TEXT NOT NULL, period INTEGER NOT NULL,
+                       item_id TEXT, row_json TEXT NOT NULL DEFAULT '{}')''')
+            # 达摩盘有数据但末日远早于本期末日（2026-09-24）。
+            connection.execute(
+                '''INSERT INTO dmp_shop_items (end_date, period, item_id)
+                   VALUES ('2026-09-09', 7, 'item-1')''')
+            connection.execute(
+                '''CREATE TABLE IF NOT EXISTS sycm_flow_source_daily (
+                       id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       stat_date TEXT NOT NULL, channel_name TEXT NOT NULL,
+                       parent_channel TEXT, level INTEGER, uv INTEGER, pay_amount REAL)''')
+            connection.execute(
+                '''INSERT INTO sycm_flow_source_daily
+                   (stat_date, channel_name, parent_channel, level, uv, pay_amount)
+                   VALUES ('2026-09-17', '平台流量', '', 0, 100, 0)''')
+            connection.commit()
+
+        context = self.client.get(
+            '/api/period-reviews/week/2026-09-W3/context?category_mode=all'
+        ).get_json()['data']['context']
+        traffic = context['dimensions']['traffic']
+        notes = traffic.get('fallback_notes') or []
+        self.assertTrue(notes, '降级时必须给出 fallback_notes')
+        joined = ' '.join(notes)
+        self.assertIn('达摩盘', joined)
+        # 归因要能区分「没采到」和「采到了但窗口对不上」—— 处置完全不同。
+        self.assertIn('2026-09-09', joined)
+
+    def test_traffic_prefers_sycm_shop_tree_when_not_filtering_category(self):
+        """不筛品类时流量来源用生意参谋店铺渠道树，四行互斥且合计 100%。
+
+        背景：BI 日快照对 recommend/paid/organic 从不赋值，复盘页那三行长期是
+        `--`，只能靠「未归类来源」残差撑占比。店铺树是唯一能给出真正互斥分区的
+        全店口径源。分区算式：其他自然 = 平台流量 − 手淘搜索 − 手淘推荐。
+        """
+        from db import get_db
+
+        with get_db(self.app.config['DATABASE_PATH']) as connection:
+            connection.execute(
+                '''CREATE TABLE IF NOT EXISTS sycm_flow_source_daily (
+                       id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       stat_date TEXT NOT NULL, channel_name TEXT NOT NULL,
+                       parent_channel TEXT, level INTEGER, uv INTEGER, pay_amount REAL)''')
+            connection.executemany(
+                '''INSERT INTO sycm_flow_source_daily
+                   (stat_date, channel_name, parent_channel, level, uv, pay_amount)
+                   VALUES (?, ?, ?, ?, ?, 0)''',
+                [
+                    ('2026-09-17', '平台流量', '', 0, 1000),
+                    ('2026-09-17', '手淘搜索', '平台流量', 1, 300),
+                    ('2026-09-17', '手淘推荐', '平台流量', 1, 500),
+                    ('2026-09-17', '广告流量', '', 0, 250),
+                ],
+            )
+            connection.commit()
+
+        context = self.client.get(
+            '/api/period-reviews/week/2026-09-W3/context?category_mode=all'
+        ).get_json()['data']['context']
+        traffic = context['dimensions']['traffic']
+        self.assertEqual(traffic['source'], 'sycm_flow_source_daily')
+        self.assertEqual(traffic['scope'], 'shop')
+        values = {item['key']: item['value'] for item in traffic['items']}
+        self.assertEqual(values['search'], 300)
+        self.assertEqual(values['recommend'], 500)
+        self.assertEqual(values['paid'], 250)
+        # 其他自然 = 平台 1000 − 搜索 300 − 推荐 500
+        self.assertEqual(values['organic_other'], 200)
+        # 分母 = 平台 + 广告 = 1250，四行严格合计 100%。
+        self.assertAlmostEqual(sum(item['share_of_visitors'] for item in traffic['items']), 1.0, places=6)
+        self.assertEqual(traffic['totals']['visitors'], 1250)
+
+    def test_traffic_falls_back_to_sycm_item_tree_when_category_filtered(self):
+        """筛品类时用单品流量树（店铺树没有商品维度，塞进品类口径会误导）。
+
+        单品树是 TOP 商品样本 + 多触点口径，必须回传 multi_touch 与 sample_items，
+        前端才能阻止读者拿合计当全店访客对账。
+        """
+        from db import get_db
+
+        with get_db(self.app.config['DATABASE_PATH']) as connection:
+            # 测试库只建被 app 引用的基础表；sycm 流量表在生产由采集器自建，
+            # 这里按生产 DDL 的列子集显式建出来，避免用例依赖真实采集链路。
+            connection.execute(
+                '''CREATE TABLE IF NOT EXISTS sycm_item_flow_source_daily (
+                       id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       stat_date TEXT NOT NULL, item_id TEXT NOT NULL,
+                       channel_name TEXT NOT NULL, parent_channel TEXT,
+                       level INTEGER, uv INTEGER, belong TEXT DEFAULT 'farthest')''')
+            connection.execute(
+                "INSERT INTO products (product_id, title, shop_label) VALUES ('flow-a', '流量A', '默认品类')")
+            connection.executemany(
+                '''INSERT INTO sycm_item_flow_source_daily
+                   (stat_date, item_id, channel_name, parent_channel, level, belong, uv)
+                   VALUES (?, ?, ?, '', 2, 'farthest', ?)''',
+                [
+                    ('2026-09-17', 'flow-a', '手淘搜索', 100),
+                    ('2026-09-17', 'flow-a', '手淘推荐', 200),
+                    ('2026-09-17', 'flow-a', '效果广告', 50),
+                    ('2026-09-17', 'flow-a', '购物车', 150),
+                    # 多触点总口径：取第二层之外/首次访问之外的行不参与聚合。
+                    ('2026-09-17', 'flow-a', '手淘搜索', 999),
+                ],
+            )
+            connection.execute(
+                "UPDATE sycm_item_flow_source_daily SET belong = 'all' "
+                "WHERE stat_date = '2026-09-17' AND uv = 999")
+            connection.commit()
+
+        context = self.client.get(
+            '/api/period-reviews/week/2026-09-W3/context?category_mode=sock'
+        ).get_json()['data']['context']
+        traffic = context['dimensions']['traffic']
+        self.assertEqual(traffic['source'], 'sycm_item_flow_source_daily')
+        self.assertEqual(traffic['scope'], 'category')
+        self.assertTrue(traffic['multi_touch'])
+        self.assertEqual(traffic['sample_items'], 1)
+        values = {item['key']: item['value'] for item in traffic['items']}
+        self.assertEqual(values['search'], 100)
+        self.assertEqual(values['recommend'], 200)
+        self.assertEqual(values['paid'], 50)
+        # 其他自然 = 四行合计 − 搜索 − 推荐 − 付费；购物车 150 落在这里。
+        self.assertEqual(values['organic_other'], 150)
+        # 分母是本表四行合计 500，`belong='all'` 的 999 行不进分母。
+        self.assertEqual(traffic['totals']['visitors'], 500)
+        self.assertAlmostEqual(sum(item['share_of_visitors'] for item in traffic['items']), 1.0, places=6)
+
+    def test_missing_ad_spend_stays_null_and_is_not_rendered_as_zero(self):
+        """ad_spend 整列为 NULL 时不能 COALESCE 成 0。
+
+        真实故障（2026-11-03/04）：BI 对那两天整批不返回花费字段，2121 行
+        ad_spend 全 NULL。COALESCE 成 0 后「期内按日指标」会显示
+        「推广花费 ¥0 / 净费比 0.00%」，读者会以为当天真的没投放，
+        实际是采集缺口。全库从未出现「有值且合计为 0」的日子，故 NULL 与
+        真 0 可以安全区分：缺失保持 None，前端显示 --。
+        """
+        from db import get_db
+
+        with get_db(self.app.config['DATABASE_PATH']) as connection:
+            connection.execute(
+                "INSERT INTO products (product_id, title) VALUES ('spend-gap', 'Spend Gap')")
+            connection.executemany(
+                '''INSERT INTO daily_data
+                   (product_id, date, payment_amount, net_sales, ipv, buyers, ad_spend)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)''',
+                [
+                    # 09-14 有花费；09-15 整行有流量但 ad_spend 为 NULL。
+                    ('spend-gap', '2026-09-17', 1000, 900, 100, 10, 200),
+                    ('spend-gap', '2026-09-18', 1000, 900, 100, 10, None),
+                ],
+            )
+            connection.commit()
+
+        context = self.client.get(
+            '/api/period-reviews/week/2026-09-W3/context'
+        ).get_json()['data']['context']
+        rows = {row['label']: row['metrics'] for row in context['breakdown']['rows']}
+        self.assertEqual(rows['2026-09-17']['ad_spend'], 200)
+        # 缺失天：花费与所有以它为分子的比率都必须是 None，不是 0。
+        self.assertIsNone(rows['2026-09-18']['ad_spend'])
+        self.assertIsNone(rows['2026-09-18']['net_expense_ratio'])
+        self.assertIsNone(rows['2026-09-18']['roi'])
+
     def test_breakdown_exposes_coverage_for_missing_days(self):
         """缺天跳过不补 0 是对的，但必须回传覆盖元数据，前端才能提示「仅含 N/M 天」。"""
         from db import get_db
@@ -1123,7 +1301,7 @@ class PeriodReviewsTests(unittest.TestCase):
                 '''INSERT INTO daily_data (product_id, date, payment_amount, net_sales, ipv, buyers)
                    VALUES (?, ?, ?, ?, ?, ?)''',
                 [
-                    ('breakdown-gap', '2026-09-14', 1000, 900, 100, 10),
+                    ('breakdown-gap', '2026-09-17', 1000, 900, 100, 10),
                     # 缺 09-15 与 09-16（周内后两天）。
                 ],
             )
@@ -1134,11 +1312,11 @@ class PeriodReviewsTests(unittest.TestCase):
         ).get_json()['data']['context']
         breakdown = context['breakdown']
         self.assertEqual(breakdown['grain'], 'day')
-        self.assertEqual(breakdown['expected_count'], 7)
+        self.assertEqual(breakdown['expected_count'], 8)
         self.assertEqual(breakdown['observed_count'], 1)
-        self.assertEqual([row['label'] for row in breakdown['rows']], ['2026-09-14'])
-        self.assertIn('2026-09-15', breakdown['missing_labels'])
-        self.assertEqual(len(breakdown['missing_labels']), 6)
+        self.assertEqual([row['label'] for row in breakdown['rows']], ['2026-09-17'])
+        self.assertIn('2026-09-19', breakdown['missing_labels'])
+        self.assertEqual(len(breakdown['missing_labels']), 7)
 
     def test_summary_block_aggregates_base_and_channels(self):
         """本期汇总把基础数据一次算全（比率由聚合后分子/分母现算，非逐行平均），
@@ -1155,8 +1333,8 @@ class PeriodReviewsTests(unittest.TestCase):
                     cart_users, search_ipv, new_payment_buyers, search_payment_buyers)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)''',
                 [
-                    ('summary-p', '2026-09-14', 1000, 100, 900, 500, 50, 80, 200),
-                    ('summary-p', '2026-09-15', 2000, 200, 1800, 700, 70, 120, 300),
+                    ('summary-p', '2026-09-17', 1000, 100, 900, 500, 50, 80, 200),
+                    ('summary-p', '2026-09-18', 2000, 200, 1800, 700, 70, 120, 300),
                 ],
             )
             connection.commit()
@@ -1185,7 +1363,26 @@ class PeriodReviewsTests(unittest.TestCase):
         self.assertTrue(set(summary['base_missing']).issubset(set(column_keys)))
         # 段标题含「利润」，汇总必须自包含利润与费比，不能只靠下方 KPI 网格。
         self.assertIn('profit', column_keys)
-        self.assertIn('ad_ratio', column_keys)
+        # 费比口径已统一为净费比（推广花费 ÷ 净销售额），汇总列不再给 GSV 口径的 ad_ratio。
+        self.assertIn('net_expense_ratio', column_keys)
+        self.assertNotIn('ad_ratio', column_keys)
+        # 各维度分组的列并集必须正好覆盖 base_columns，不多不少。
+        group_keys = [key for group in summary['base_groups'] for key in group['keys']]
+        self.assertEqual(sorted(group_keys), sorted(column_keys))
+        # 推广花费/净费比并入「销售与利润」：费比是利润的直接扣减项，
+        # 独立成两列的表看不出它与利润的关系，故不再有 promotion 分组。
+        self.assertEqual([group['key'] for group in summary['base_groups']],
+                         ['sales_profit', 'base'])
+        sales_profit = summary['base_groups'][0]['keys']
+        self.assertIn('ad_spend', sales_profit)
+        self.assertIn('net_expense_ratio', sales_profit)
+        # 客单价/UV价值归「基础数据」：它们是访客与买家的派生比值，
+        # 和访客、转化率同源，跟利润表放一起读不出「同样的访客换回多少钱」。
+        base_group = summary['base_groups'][1]['keys']
+        self.assertIn('aov', base_group)
+        self.assertIn('uv_value', base_group)
+        self.assertNotIn('aov', sales_profit)
+        self.assertNotIn('uv_value', sales_profit)
 
     def test_summary_ad_channel_spend_reconciles_to_bill_total(self):
         """广告汇总渠道行只覆盖有计划级明细的推广，账单口径总花费更大；
@@ -1200,7 +1397,7 @@ class PeriodReviewsTests(unittest.TestCase):
                 '''INSERT INTO daily_data
                    (product_id, date, payment_amount, net_sales, ipv, buyers, ad_spend)
                    VALUES (?, ?, ?, ?, ?, ?, ?)''',
-                ('ads-recon', '2026-09-14', 5000, 4500, 500, 50, 1000),
+                ('ads-recon', '2026-09-17', 5000, 4500, 500, 50, 1000),
             )
             # 渠道级明细只有关键词 400（计划级），缺口应为 600。
             connection.execute(
@@ -1208,7 +1405,7 @@ class PeriodReviewsTests(unittest.TestCase):
                    (date, channel, campaign_id, campaign_name, grain, ad_spend,
                     attributed_payment_amount, impressions, clicks, payment_buyers)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-                ('2026-09-14', '关键词推广', 'c1', 'KW', 'campaign', 400, 800, 1000, 100, 20),
+                ('2026-09-17', '关键词推广', 'c1', 'KW', 'campaign', 400, 800, 1000, 100, 20),
             )
             connection.commit()
 
@@ -1235,14 +1432,14 @@ class PeriodReviewsTests(unittest.TestCase):
                 '''INSERT INTO daily_data
                    (product_id, date, payment_amount, net_sales, ipv, buyers, ad_spend)
                    VALUES (?, ?, ?, ?, ?, ?, ?)''',
-                ('conv-p', '2026-09-14', 5000, 4500, 1000, 100, 500),
+                ('conv-p', '2026-09-17', 5000, 4500, 1000, 100, 500),
             )
             connection.execute(
                 '''INSERT INTO promotion_daily_facts
                    (date, channel, campaign_id, campaign_name, grain, ad_spend,
                     attributed_payment_amount, impressions, clicks, payment_buyers)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-                ('2026-09-14', '关键词推广', 'c1', 'KW', 'campaign', 500, 800, 5000, 200, 40),
+                ('2026-09-17', '关键词推广', 'c1', 'KW', 'campaign', 500, 800, 5000, 200, 40),
             )
             connection.commit()
 
@@ -1281,9 +1478,9 @@ class PeriodReviewsTests(unittest.TestCase):
                         ad_spend, ipv, buyers, payment_conversion)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 [
-                    ('P-SOCK', '2026-09-14', 1000, 900, 50, 100, 400, 40, 0.1),
-                    ('P-MULTI', '2026-09-14', 300, 280, 10, 30, 120, 12, 0.1),
-                    ('P-OTHER', '2026-09-14', 500, 460, 20, 60, 200, 20, 0.1),
+                    ('P-SOCK', '2026-09-17', 1000, 900, 50, 100, 400, 40, 0.1),
+                    ('P-MULTI', '2026-09-17', 300, 280, 10, 30, 120, 12, 0.1),
+                    ('P-OTHER', '2026-09-17', 500, 460, 20, 60, 200, 20, 0.1),
                 ],
             )
             connection.commit()
@@ -1352,7 +1549,7 @@ class PeriodReviewsTests(unittest.TestCase):
         with get_db(self.app.config['DATABASE_PATH']) as connection:
             connection.execute(
                 "INSERT INTO daily_goals (year, goal_date, target_amount, source, version) VALUES (?, ?, ?, ?, ?)",
-                (2026, '2026-09-14', 5000, 'recommended', 1),
+                (2026, '2026-09-17', 5000, 'recommended', 1),
             )
             connection.commit()
         self._seed_category_data()
@@ -1382,9 +1579,9 @@ class PeriodReviewsTests(unittest.TestCase):
             connection.executemany(
                 'INSERT INTO daily_data (product_id, date, payment_amount, ipv, buyers) VALUES (?, ?, ?, ?, ?)',
                 [
-                    ('P-1', '2026-09-14', 1000, 100, 10),   # 2026-09-W3 本期
-                    ('P-1', '2026-09-07', 500, 100, 10),    # 2026-09-W2 上一期
-                    ('P-1', '2026-08-24', 200, 100, 10),    # 2026-08-W5 自定义对比
+                    ('P-1', '2026-09-17', 1000, 100, 10),   # 2026-09-W3 本期
+                    ('P-1', '2026-09-09', 500, 100, 10),    # 2026-09-W2 上一期
+                    ('P-1', '2026-08-25', 200, 100, 10),    # 2026-08-W4 自定义对比
                 ],
             )
             connection.commit()
@@ -1422,9 +1619,9 @@ class PeriodReviewsTests(unittest.TestCase):
         self.assertIsNone(gsv.get('mom_change'))
 
         # 自定义对比周期：基线取自指定周
-        context, gsv = self._gsv_item('&compare=custom&compare_period=2026-08-W5')
+        context, gsv = self._gsv_item('&compare=custom&compare_period=2026-08-W4')
         self.assertEqual(context['compare']['mode'], 'custom')
-        self.assertEqual(context['compare']['period_key'], '2026-08-W5')
+        self.assertEqual(context['compare']['period_key'], '2026-08-W4')
         self.assertEqual(context['compare']['short_label'], '对比')
         self.assertEqual(gsv['prev_value'], 200)
         self.assertEqual(gsv['mom_change'], 400.0)
@@ -1433,17 +1630,18 @@ class PeriodReviewsTests(unittest.TestCase):
         from datetime import date
         from services.period_review_service import resolve_period, resolve_compare
 
-        current = resolve_period('week', '2026-09-W4', today=date(2026, 9, 23))
+        # today 挪进 W4 内（9/26 = W4 第 2 天）：基线窗口按已过天数截齐。
+        current = resolve_period('week', '2026-09-W4', today=date(2026, 9, 26))
         previous = resolve_compare(current, 'previous')
         yoy = resolve_compare(current, 'yoy')
         custom = resolve_compare(current, 'custom', '2026-09-W3')
-        self.assertEqual((previous['start'], previous['end']), ('2026-09-14', '2026-09-16'))
-        self.assertEqual((yoy['start'], yoy['end']), ('2025-09-22', '2025-09-24'))
-        self.assertEqual((custom['start'], custom['end']), ('2026-09-14', '2026-09-16'))
+        self.assertEqual((previous['start'], previous['end']), ('2026-09-17', '2026-09-18'))
+        self.assertEqual((yoy['start'], yoy['end']), ('2025-09-25', '2025-09-26'))
+        self.assertEqual((custom['start'], custom['end']), ('2026-09-17', '2026-09-18'))
 
-        completed = resolve_period('week', '2026-09-W3', today=date(2026, 9, 23))
+        completed = resolve_period('week', '2026-09-W3', today=date(2026, 9, 26))
         full_previous = resolve_compare(completed, 'previous')
-        self.assertEqual((full_previous['start'], full_previous['end']), ('2026-09-07', '2026-09-13'))
+        self.assertEqual((full_previous['start'], full_previous['end']), ('2026-09-09', '2026-09-16'))
 
         # 不对比：没有基线，但仍然保留同比供参考
         context, gsv = self._gsv_item('&compare=none')
@@ -1459,7 +1657,7 @@ class PeriodReviewsTests(unittest.TestCase):
             ('&compare=custom&compare_period=2026-07', 422),
             ('&compare=custom&compare_period=2026-W99', 422),
             ('&compare=custom&compare_period=2026-09-W6', 422),
-            ('&compare=yoy&compare_period=2026-08-W5', 422),
+            ('&compare=yoy&compare_period=2026-08-W4', 422),
         )
         for query, status in cases:
             with self.subTest(query=query):
@@ -1482,12 +1680,12 @@ class PeriodReviewsTests(unittest.TestCase):
             connection.executemany(
                 'INSERT INTO daily_data (product_id, date, payment_amount, ipv, buyers) VALUES (?, ?, ?, ?, ?)',
                 [
-                    ('P-A', '2026-09-14', 100, 100, 10),
-                    ('P-B', '2026-09-14', 100, 100, 10),
-                    ('P-A', '2026-09-07', 50, 100, 10),    # 环比：A 增长
-                    ('P-B', '2026-09-07', 300, 100, 10),   # 环比：B 下滑
-                    ('P-A', '2026-08-24', 400, 100, 10),   # 自定义 W35：A 下滑
-                    ('P-B', '2026-08-24', 90, 100, 10),
+                    ('P-A', '2026-09-17', 100, 100, 10),
+                    ('P-B', '2026-09-17', 100, 100, 10),
+                    ('P-A', '2026-09-09', 50, 100, 10),    # 环比：A 增长
+                    ('P-B', '2026-09-09', 300, 100, 10),   # 环比：B 下滑
+                    ('P-A', '2026-08-25', 400, 100, 10),   # 自定义 8月W4：A 下滑
+                    ('P-B', '2026-08-25', 90, 100, 10),
                 ],
             )
             connection.commit()
@@ -1498,7 +1696,7 @@ class PeriodReviewsTests(unittest.TestCase):
         self.assertEqual([row['product_id'] for row in previous['products']['decline']], ['P-B'])
 
         custom = self.client.get(
-            '/api/period-reviews/week/2026-09-W3/context?category_mode=sock&compare=custom&compare_period=2026-08-W5'
+            '/api/period-reviews/week/2026-09-W3/context?category_mode=sock&compare=custom&compare_period=2026-08-W4'
         ).get_json()['data']['context']
         self.assertEqual([row['product_id'] for row in custom['products']['decline']], ['P-A'])
 
@@ -1521,19 +1719,19 @@ class PeriodReviewsTests(unittest.TestCase):
                     ('V-OLDNEW', '旧上架', '默认品类', '2026-06-01'),
                 ],
             )
-            # 2026-09-W3 = 09-14 ~ 09-20；两天数据保证周内分解表有行
+            # 2026-09-W3 = 09-17 ~ 09-24；两天数据保证周内分解表有行
             connection.executemany(
                 '''INSERT INTO daily_data
                        (product_id, date, payment_amount, net_sales, ad_spend,
                         operating_profit, ipv, buyers, paid_ipv, cart_rate)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 [
-                    ('V-TOP', '2026-09-14', 5000, 4500, 100, 800, 1000, 100, 0, 0.2),
-                    ('V-TOP', '2026-09-15', 3000, 2700, 50, 400, 600, 60, 0, 0.2),
-                    ('V-PAID', '2026-09-14', 800, 700, 900, -50, 300, 20, 0, 0.1),
-                    ('V-LOSS', '2026-09-14', 600, 500, 80, -300, 200, 15, 0, 0.1),
-                    ('V-NEW', '2026-09-14', 1200, 1000, 200, 150, 400, 30, 0, 0.15),
-                    ('V-OLDNEW', '2026-09-14', 900, 800, 10, 50, 200, 10, 0, 0.1),
+                    ('V-TOP', '2026-09-17', 5000, 4500, 100, 800, 1000, 100, 0, 0.2),
+                    ('V-TOP', '2026-09-18', 3000, 2700, 50, 400, 600, 60, 0, 0.2),
+                    ('V-PAID', '2026-09-17', 800, 700, 900, -50, 300, 20, 0, 0.1),
+                    ('V-LOSS', '2026-09-17', 600, 500, 80, -300, 200, 15, 0, 0.1),
+                    ('V-NEW', '2026-09-17', 1200, 1000, 200, 150, 400, 30, 0, 0.15),
+                    ('V-OLDNEW', '2026-09-17', 900, 800, 10, 50, 200, 10, 0, 0.1),
                 ],
             )
             # 万相台商品级事实：channel='全部'/grain='product'（付费访客成本兜底口径）
@@ -1544,9 +1742,9 @@ class PeriodReviewsTests(unittest.TestCase):
                         cart_adds, new_buyers, clicks)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 [
-                    ('default', '2026-09-14', '全部', 'product', 'V-TOP',
+                    ('default', '2026-09-17', '全部', 'product', 'V-TOP',
                      150, 4500, 2000, 90, 15, 300),
-                    ('default', '2026-09-14', '全部', 'product', 'V-PAID',
+                    ('default', '2026-09-17', '全部', 'product', 'V-PAID',
                      900, 800, 300, 45, 9, 180),
                 ],
             )
@@ -1561,7 +1759,7 @@ class PeriodReviewsTests(unittest.TestCase):
         # 周复盘分解 = 期内按日
         self.assertEqual(week['breakdown']['grain'], 'day')
         self.assertEqual([row['label'] for row in week['breakdown']['rows']],
-                         ['2026-09-14', '2026-09-15'])
+                         ['2026-09-17', '2026-09-18'])
         day1 = week['breakdown']['rows'][0]['metrics']
         self.assertAlmostEqual(day1['gsv'], 8500, places=2)
         # daily_data.paid_ipv 为 0 时，付费访客成本退回万相台点击口径：
@@ -1617,7 +1815,7 @@ class PeriodReviewsTests(unittest.TestCase):
         # 亏损 TOP：V-LOSS(-300) > V-PAID(-50)
         self.assertEqual([row['product_id'] for row in products['loss']],
                          ['V-LOSS', 'V-PAID'])
-        # 新品 = 周期结束日(09-20)前 60 天内上架：只有 V-NEW（V-OLDNEW 超期）
+        # 新品 = 周期结束日(09-24)前 60 天内上架：只有 V-NEW（V-OLDNEW 超期）
         self.assertEqual([row['product_id'] for row in products['new']], ['V-NEW'])
         self.assertEqual([row['product_id'] for row in products['new_paid']], ['V-NEW'])
 
@@ -1636,7 +1834,8 @@ class PeriodReviewsTests(unittest.TestCase):
         # 总投产 = 800/900；直接投产 = 300/900；费比 = 900/800
         self.assertAlmostEqual(top['totals']['roi'], 800 / 900, places=4)
         self.assertAlmostEqual(top['totals']['direct_roi'], 300 / 900, places=4)
-        self.assertAlmostEqual(top['totals']['ad_ratio'], 900 / 800, places=6)
+        # 费比口径 2026-10-28 统一为净费比（推广花费 ÷ 净销售额）；本行 net_sales=700
+        self.assertAlmostEqual(top['totals']['net_expense_ratio'], 900 / 700, places=6)
         # 加购成本 = 900/45 = 20；拉新成本 = 900/9 = 100；加购率 = 45/180 = 0.25
         self.assertAlmostEqual(top['totals']['cart_cost'], 20, places=4)
         self.assertAlmostEqual(top['totals']['new_cost'], 100, places=4)
@@ -1756,7 +1955,7 @@ class PeriodReviewsTests(unittest.TestCase):
                        (product_id, date, payment_amount, net_sales, refund_amount,
                         ad_spend, ipv, buyers, payment_conversion)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-                ('P-UNLABELED', '2026-09-14', 800, 700, 40, 50, 200, 20, 0.1),
+                ('P-UNLABELED', '2026-09-17', 800, 700, 40, 50, 200, 20, 0.1),
             )
             connection.commit()
 
@@ -1812,9 +2011,9 @@ class PeriodReviewsTests(unittest.TestCase):
                     attributed_payment_amount, direct_payment_amount, cart_adds, new_buyers, clicks)
                    VALUES (?, ?, '', ?, 'product', ?, ?, ?, 0, 0, 0)''',
                 [
-                    ('2026-09-14', '全部', 'A-1', 100, 500, 400),
-                    ('2026-09-14', '全部', 'B-1', 60, 240, 200),
-                    ('2026-09-14', '全部', 'C-1', 40, 80, 60),
+                    ('2026-09-17', '全部', 'A-1', 100, 500, 400),
+                    ('2026-09-17', '全部', 'B-1', 60, 240, 200),
+                    ('2026-09-17', '全部', 'C-1', 40, 80, 60),
                 ],
             )
             # 计划级事实（grain='campaign'）
@@ -1824,9 +2023,9 @@ class PeriodReviewsTests(unittest.TestCase):
                     attributed_payment_amount, direct_payment_amount, clicks, impressions)
                    VALUES (?, ?, ?, ?, 'campaign', ?, ?, ?, 0, 0)''',
                 [
-                    ('2026-09-14', '货品全站推广', 'C-EXACT', '全站_A1', 100, 500, 400),
-                    ('2026-09-14', '货品全站推广', 'C-OTHER', '全站_C1', 40, 80, 60),
-                    ('2026-09-14', '关键词推广', 'C-SHARED', '关键词_多商品', 60, 240, 200),
+                    ('2026-09-17', '货品全站推广', 'C-EXACT', '全站_A1', 100, 500, 400),
+                    ('2026-09-17', '货品全站推广', 'C-OTHER', '全站_C1', 40, 80, 60),
+                    ('2026-09-17', '关键词推广', 'C-SHARED', '关键词_多商品', 60, 240, 200),
                 ],
             )
             connection.executemany(
@@ -1900,8 +2099,17 @@ class PeriodReviewsTests(unittest.TestCase):
         # 派生指标：直接投产 = 直接成交 ÷ 花费 = 400/100；花费占比分母 = 品类商品级花费 160。
         self.assertAlmostEqual(groups['全站']['direct_roi'], 4.0, places=4)
         self.assertAlmostEqual(groups['全站']['spend_share'], 100 / 160, places=4)
-        # 多商品全站计划无明细 → 成交占比分母不全，必须保持 None（partial）。
-        self.assertIsNone(groups['全站']['payment_share'])
+        # 成交占比：分母取品类商品级成交总额（740 = A-1 500 + B-1 240），不是渠道
+        # 行合计（只有全站的 500）。所以给的是下界真值，不是虚高值。
+        self.assertIsNotNone(groups['全站']['payment_share'])
+        self.assertAlmostEqual(groups['全站']['payment_share'], 500 / 740, places=4)
+        # 多商品计划/品类外部分无商品级明细 → 单列「未归因」，占比可合计到 100%。
+        # 旧行为是整列 None（partial 时不敢给数），读者拿不到任何量级信息。
+        channel_totals = sock['ads']['channel_totals']
+        self.assertAlmostEqual(channel_totals['unattributed_payment'], 240, places=4)
+        self.assertAlmostEqual(
+            groups['全站']['payment_share'] + channel_totals['unattributed_payment_share'],
+            1.0, places=4)
         sock_channels = sock['dimensions']['promotion']['channels']
         channel_names = [item['name'] for item in sock_channels['items']]
         self.assertIn('货品全站推广', channel_names)
@@ -1996,8 +2204,8 @@ class PeriodReviewsTests(unittest.TestCase):
         june = points[-1]
         self.assertAlmostEqual(june['gsv'], 137752.0, places=2)
         self.assertAlmostEqual(june['conversion'], 0.0533, places=6)
-        # 快照没有 ad_ratio 列，费比由花费 ÷ 销售额重推
-        self.assertAlmostEqual(june['ad_ratio'], 20000.0 / 137752.0, places=6)
+        # 快照没有 net_expense_ratio 列，净费比由花费 ÷ 净销售额重推
+        self.assertAlmostEqual(june['net_expense_ratio'], 20000.0 / 120000.0, places=6)
 
         bad_grain = self.client.get('/api/period-reviews/product-trend/V-TREND-M?grain=quarter')
         self.assertEqual(bad_grain.status_code, 422); bad_grain.close()
@@ -2008,16 +2216,17 @@ class PeriodReviewsTests(unittest.TestCase):
 
         with get_db(self.app.config['DATABASE_PATH']) as connection:
             connection.executemany(
-                '''INSERT INTO daily_data (product_id, date, payment_amount, ad_spend, operating_profit)
-                   VALUES (?, ?, ?, ?, ?)''',
+                '''INSERT INTO daily_data
+                       (product_id, date, payment_amount, net_sales, ad_spend, operating_profit)
+                   VALUES (?, ?, ?, ?, ?, ?)''',
                 [
                     # problem-decline：GSV 大幅下滑（上期 10000 → 本期 2000），命中下滑榜
-                    ('problem-decline', '2026-09-21', 2000, 100, -50),
-                    ('problem-decline', '2026-09-14', 10000, 100, 100),
+                    ('problem-decline', '2026-09-25', 2000, 1700, 100, -50),
+                    ('problem-decline', '2026-09-17', 10000, 8500, 100, 100),
                     # problem-loss：本期利润为负，命中亏损榜
-                    ('problem-loss', '2026-09-21', 3000, 100, -200),
-                    # problem-ratio：费比 50%（阈值 30%）且 GSV 占比 >1%
-                    ('problem-ratio', '2026-09-21', 1500, 750, 50),
+                    ('problem-loss', '2026-09-25', 3000, 2500, 100, -200),
+                    # problem-ratio：净费比 50%（阈值 30%）且净销售额占比 >1%
+                    ('problem-ratio', '2026-09-25', 1500, 1500, 750, 50),
                 ],
             )
             connection.commit()
@@ -2030,7 +2239,7 @@ class PeriodReviewsTests(unittest.TestCase):
         self.assertIn('problem-loss', by_id)
         self.assertIn('亏损榜', by_id['problem-loss']['problem_sources'])
         self.assertIn('problem-ratio', by_id)
-        self.assertIn('高费比', by_id['problem-ratio']['problem_sources'])
+        self.assertIn('高净费比', by_id['problem-ratio']['problem_sources'])
         # 正常商品不在问题清单
         self.assertNotIn('period-options-a', by_id)
 
@@ -2049,15 +2258,16 @@ class PeriodReviewsTests(unittest.TestCase):
             )
             rows = [
                 # 11 个大商品占满 GSV/花费/利润 TOP10，把小商品挤出所有榜单
-                (f'big-{index:02d}', '2026-09-22', 10000, 2000, 100)
+                (f'big-{index:02d}', '2026-09-26', 10000, 9000, 2000, 100)
                 for index in range(11)
             ]
-            # 小商品：费比 50%（>30% 阈值）、GSV 占比 2000/112000≈1.8%（>1%），
-            # 但不亏损、不下滑、进不了任何 TOP10 → 纯高费比来源
-            rows.append(('problem-meta-small', '2026-09-22', 2000, 1000, 50))
+            # 小商品：净费比 50%（>30% 阈值）、净销售额占比 2000/101000≈1.98%（>1%），
+            # 但不亏损、不下滑、进不了任何 TOP10 → 纯高净费比来源
+            rows.append(('problem-meta-small', '2026-09-26', 2000, 2000, 1000, 50))
             connection.executemany(
-                '''INSERT INTO daily_data (product_id, date, payment_amount, ad_spend, operating_profit)
-                   VALUES (?, ?, ?, ?, ?)''',
+                '''INSERT INTO daily_data
+                       (product_id, date, payment_amount, net_sales, ad_spend, operating_profit)
+                   VALUES (?, ?, ?, ?, ?, ?)''',
                 rows,
             )
             connection.commit()
@@ -2069,7 +2279,7 @@ class PeriodReviewsTests(unittest.TestCase):
             None,
         )
         self.assertIsNotNone(entry)
-        self.assertEqual(entry['problem_sources'], ['高费比'])
+        self.assertEqual(entry['problem_sources'], ['高净费比'])
         self.assertEqual(entry['title'], '高费比小商品')
         self.assertEqual(entry['image_url'], 'https://img.example.com/small.jpg')
 

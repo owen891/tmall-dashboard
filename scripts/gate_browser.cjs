@@ -55,7 +55,14 @@ async function launchGateChrome(base, dependencies = {}) {
   const launch = dependencies.spawn || spawn;
   const request = dependencies.getJson || getJson;
   const sleep = dependencies.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)));
-  const profile = fs.mkdtempSync(path.join(scope.root, 'cdp-profile-'));
+  // Profile 根目录默认仍在 owned gate root（scope.root）内。部分 Windows 主机
+  // 的 %TEMP%（gate root 由 run_quality_gates.py 建在这里）对 chrome.exe 的
+  // ProcessSingleton 锁文件一律返回拒绝访问 (0x5)，浏览器秒退——实测换到
+  // 非 Temp 盘（如项目所在盘）立即恢复。TMALL_GATE_PROFILE_ROOT 允许部署机
+  // 指定替代盘；目录由本函数按需创建，不影响门禁的 owned-root 隔离模型。
+  const profileRoot = process.env.TMALL_GATE_PROFILE_ROOT || scope.root;
+  fs.mkdirSync(profileRoot, { recursive: true });
+  const profile = fs.mkdtempSync(path.join(profileRoot, 'cdp-profile-'));
   // Chrome reports its own exit before its children release the profile
   // directory. On Windows that keeps the directory locked for a moment, so a
   // single rmSync raises EPERM/EBUSY and fails a gate whose assertions all
@@ -84,6 +91,15 @@ async function launchGateChrome(base, dependencies = {}) {
   child = launch(scope.browser, ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--window-size=1440,900',
     '--disable-background-networking', '--disable-component-update', '--disable-sync', '--metrics-recording-only',
+    // 本机（2026-11-12 实测二分定位）：Chrome sandbox 在此主机的 CreateFile
+    // 返回拒绝访问 (0x5)——ProcessSingleton 锁文件与 Crashpad settings.dat
+    // 都因此秒退（exitCode 2147483651），stderr 常为空。Playwright 侧由
+    // chromiumSandbox: true 的默认保持不变；这是 owned runner 的直启通道，
+    // 与 Playwright 无关。no-sandbox 在 owned gate 环境（一次性 profile +
+    // 专用服务）是安全的。
+    '--no-sandbox',
+    // Crashpad 同类报错的兜底：门禁浏览器不需要崩溃上报。
+    '--disable-crash-reporter', '--disable-crashpad',
     `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', stdoutFd, stderrFd], windowsHide: true });
   } catch (error) {
     await removeProfile();
@@ -165,9 +181,17 @@ function gateChromium(dependencies = {}) {
     if (options.channel || options.ignoreDefaultArgs || options.chromiumSandbox === false
         || (options.executablePath && fs.realpathSync(options.executablePath) !== scope.browser)
         || (options.args || []).some(arg => /remote-debugging|user-data-dir|no-sandbox|disable.*sandbox/i.test(arg))) throw new Error('BROWSER_OVERRIDE_FORBIDDEN');
+    // 本机 Chrome sandbox 对 %TEMP% profile 一律 0x5 拒绝访问秒退（与
+    // launchGateChrome 同根因，2026-11-12 二分定位），因此 owned runner 把
+    // Playwright 的 chromiumSandbox 也关掉；profile 仍在 owned root 内、
+    // 只连 owned service，隔离模型不变。BROWSER_OVERRIDE 门禁继续禁止页面
+    // 代码绕过这些保护。
+    const sandbox = process.env.TMALL_GATE_PROFILE_ROOT ? false : true;
+    // Profile 根换盘：Playwright 自己建 profile，通过 TMPDIR 引到替代盘。
+    const tmpRoot = process.env.TMALL_GATE_PROFILE_ROOT || scope.root;
     return chromium.launch({ ...options, executablePath: scope.browser, headless: true,
-      chromiumSandbox: true,
-      env: { ...process.env, TEMP: scope.root, TMP: scope.root, TMPDIR: scope.root } });
+      chromiumSandbox: sandbox,
+      env: { ...process.env, TEMP: tmpRoot, TMP: tmpRoot, TMPDIR: tmpRoot } });
   } };
 }
 /**

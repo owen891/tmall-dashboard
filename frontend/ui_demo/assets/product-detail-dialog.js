@@ -1412,12 +1412,15 @@
     body.replaceChildren(node('div', 'ui-empty-state', '正在加载完整商品详情…'));
     const range = window.TmallDateRange?.getState?.() || {};
     const period = String(range.endDate || range.startDate || new Date().toISOString().slice(0, 10)).slice(0, 7);
+    // 真实月末（28~31）：写死 -31 在 30 天月是无效日期，后端 422。
+    const [peYear, peMonth] = period.split('-').map(Number);
+    const monthEnd = `${period}-${String(new Date(peYear, peMonth, 0).getDate()).padStart(2, '0')}`;
     const id = encodeURIComponent(current.productId);
     const rangeQuery = selectedRangeQuery();
     const detailUrl = `/api/products/${id}/detail${rangeQuery ? `?${rangeQuery}` : ''}`;
     const results = await Promise.allSettled([
       DemoApi.domainRequest(detailUrl),
-      DemoApi.domainRequest(`/api/promotion/product-detail?${new URLSearchParams({ start: range.startDate || `${period}-01`, end: range.endDate || `${period}-31`, product_id: current.productId })}`),
+      DemoApi.domainRequest(`/api/promotion/product-detail?${new URLSearchParams({ start: range.startDate || `${period}-01`, end: range.endDate || monthEnd, product_id: current.productId })}`),
       DemoApi.loadPageCapabilities('product-detail'),
       DemoApi.request(`/api/notes/${id}`),
       DemoApi.request(`/api/product_tags?dim=monthly&period=${encodeURIComponent(period)}`),

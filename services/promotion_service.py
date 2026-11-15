@@ -43,6 +43,11 @@ class PromotionService:
             'new_buyer_ratio': (('new_buyers',), 'payment_buyers', 1),
             'new_customer_cost': (('ad_spend',), 'new_buyers', 1),
             'expense_ratio': (('ad_spend',), 'link_net_sales', 1),
+            # 智效引擎口径：退款率(金额)=退款金额/支付金额；利润率=利润/支付金额。
+            # 分母统一用 link_gsv（支付金额），与 BI 运营视窗的列公式一致。
+            # 汇总行（_summary）也走这里：_summary 先按行求和新列，比率在此重算。
+            'refund_rate': (('link_refund_amount',), 'link_gsv', 1),
+            'profit_rate': (('link_operating_profit',), 'link_gsv', 1),
             'paid_share': ((('direct_payment_amount', 'indirect_payment_amount')
                             if paid_share_mode == 'direct_total' else ('attributed_payment_amount',)),
                            'attributed_payment_amount' if paid_share_mode == 'direct_total' else 'store_payment_amount', 1),
@@ -104,7 +109,10 @@ class PromotionService:
                 row[field] = raw[field]
                 coverage[field] = cls._coverage(raw.get('_paid_observed_' + field, int(raw[field] is not None)),
                                                raw.get('paid_detail_rows'), 'paid_detail', 'month_rows')
-        for field, observed in (('link_gsv', '_link_observed_payment'), ('link_net_sales', '_link_observed_net')):
+        for field, observed in (('link_gsv', '_link_observed_payment'), ('link_net_sales', '_link_observed_net'),
+                                ('link_refund_amount', '_link_observed_refund'),
+                                ('link_operating_profit', '_link_observed_operating_profit'),
+                                ('link_gross_profit', '_link_observed_gross_profit')):
             if field in raw:
                 row[field] = raw[field]
                 coverage[field] = cls._coverage(raw.get(observed, int(raw[field] is not None)),
@@ -181,6 +189,33 @@ class PromotionService:
                     return label
         return '未标注'
 
+    # 处理优先级（对齐智效引擎「处理优先级」列）：亏损商品最高优先；
+    # 未亏损商品按花费分档——花费越大越值得先看。
+    # 简单可解释优先于复杂打分：三档足够支撑「先处理谁」的排序决策。
+    PRIORITY_SPEND_HIGH = 1000   # 区间花费 >= 1000 元视为大额投放
+    PRIORITY_SPEND_MID = 100     # 区间花费 >= 100 元视为常规投放
+
+    @classmethod
+    def _priority_level(cls, row):
+        """高/中/低 处理优先级。
+
+        - 高：利润(预估) < 0（亏损商品，无论花费多少都先处理）；
+        - 中：不亏损但区间花费 >= 1000，或利润缺失但花费 >= 1000（数据不全的大额投放）；
+        - 低：其余。
+        利润缺失且花费不大时无法判断盈亏，归「低」而不是虚报风险。
+        """
+        try:
+            spend = float(row.get('ad_spend') or 0)
+        except (TypeError, ValueError):
+            spend = 0.0
+        profit = row.get('link_operating_profit')
+        if profit is not None:
+            if float(profit) < 0:
+                return '高'
+            return '中' if spend >= cls.PRIORITY_SPEND_HIGH else '低'
+        # 利润缺失：只有大额投放才值得提醒「先补数据」
+        return '中' if spend >= cls.PRIORITY_SPEND_MID else '低'
+
     def list(self, start_date, end_date, group_by, filters):
         from datetime import date
         from db import get_shop_id
@@ -243,6 +278,12 @@ class PromotionService:
                     'direct_cart_adds': direct_cart_adds,
                     'indirect_cart_adds': indirect_cart_adds,
                 })
+                # 智效引擎「退款表现/利润表现」组：原始值直接透传，比率交给
+                # _derive_quality 按依赖重算（缺失时为 None，不虚增 0）。
+                for link_field in ('link_refund_amount', 'link_operating_profit', 'link_gross_profit'):
+                    value = row.get(link_field)
+                    normalized[link_field] = round(float(value), 6) if value is not None else None
+                normalized['priority_level'] = self._priority_level(normalized)
                 normalized.pop('paid_detail_rows', None)
                 normalized.pop('source_cart_cost', None)
             else:

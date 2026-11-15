@@ -246,7 +246,7 @@
       }
       const problemCount = comparableProblemItems.length;
       if (problemCount) {
-        nextStep.push(`问题单品清单共 ${problemCount} 个（下滑/亏损/高费比跨榜合并），在货品复盘段逐个确认数据事实与业务原因。`);
+        nextStep.push(`问题单品清单共 ${problemCount} 个（下滑/亏损/高净费比跨榜合并），在货品复盘段逐个确认数据事实与业务原因。`);
       }
       return { analysis: joinLines(analysis), root_cause: joinLines(rootCause), next_step: joinLines(nextStep) };
     }
@@ -264,11 +264,11 @@
         if (num(cur.ad_spend) !== null) parts.push(`推广花费 ${money(cur.ad_spend)}`);
         if (num(cur.roi) !== null) parts.push(`投产比 ${decimal(cur.roi)}`);
         if (num(ads.direct_roi) !== null) parts.push(`直接投产 ${decimal(ads.direct_roi)}`);
-        if (num(cur.ad_ratio) !== null) parts.push(`费比 ${percent(cur.ad_ratio)}`);
+        if (num(cur.net_expense_ratio) !== null) parts.push(`净费比 ${percent(cur.net_expense_ratio)}`);
         analysis.push(`${parts.join('，')}。`);
         const changeParts = [];
         if (num(delta.ad_spend_change) !== null) changeParts.push(`花费 ${signedPercent(delta.ad_spend_change)}`);
-        if (num(delta.ad_ratio_delta_pt) !== null) changeParts.push(`费比 ${signedPt(delta.ad_ratio_delta_pt)}`);
+        if (num(delta.net_expense_ratio_delta_pt) !== null) changeParts.push(`净费比 ${signedPt(delta.net_expense_ratio_delta_pt)}`);
         if (num(delta.direct_roi_delta) !== null) changeParts.push(`直接投产 ${delta.direct_roi_delta > 0 ? '+' : ''}${delta.direct_roi_delta}`);
         if (changeParts.length) analysis.push(`对比期变化：${changeParts.join('，')}。`);
         const channelTotals = ads.channel_totals;

@@ -84,10 +84,13 @@ def verify(app: pathlib.Path, require_developer_id: bool, require_notarization: 
     if require_developer_id and is_adhoc:
         print('FAIL  要求 Developer ID 签名，实际是 ad-hoc（证书没被 keychain 接住）')
         return 1
+    if require_notarization and is_adhoc:
+        print('FAIL  要求公证，但实际是 ad-hoc 签名；公证需要 Developer ID 签名')
+        return 1
     if is_adhoc:
         print('WARN  ad-hoc 签名：bundle 已封印，用户仍需先移除 quarantine 才能打开')
 
-    if require_notarization and not is_adhoc:
+    if require_notarization:
         problems = check_notarization(app)
         if problems:
             for item in problems:

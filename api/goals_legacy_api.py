@@ -117,7 +117,9 @@ def get_target_progress():
             result['gsv_gap'] = gsv_target - gsv_actual
             result['ad_progress'] = round(ad_actual / ad_target * 100, 1) if ad_target > 0 else None
             result['ad_gap'] = ad_target - ad_actual
-            result['actual_ad_ratio'] = round(ad_actual / gsv_actual, 4) if gsv_actual > 0 else None
+            # 净费比 = 推广花费 ÷ 净销售额（全项目统一口径，2026-10-28）。
+            net_actual_for_ratio = actual.get('net_sales') or 0
+            result['actual_ad_ratio'] = round(ad_actual / net_actual_for_ratio, 4) if net_actual_for_ratio > 0 else None
             result['target_ad_ratio'] = target['target_ad_ratio']
 
             # 净销售额目标进度（target_net_sales 为新增字段，旧记录可能为 NULL）

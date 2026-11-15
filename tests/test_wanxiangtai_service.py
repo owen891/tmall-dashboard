@@ -75,6 +75,64 @@ class WanxiangtaiServiceTests(unittest.TestCase):
         finally:
             temp_dir.cleanup()
 
+    def test_item_promotion_import_persists_lead_rows(self):
+        """item_promotion 报表要落 promotion_lead_daily（引导访问潜客）。
+
+        回归：此前导入端从不写这张表，潜客数据只能靠
+        scripts/fetch_wanxiangtai_lead.py 手工拉，日采集链跑再多次也不更新，
+        「引导潜客占比」长期无数据（末次 2026-10-20）。
+        """
+        temp_dir = tempfile.TemporaryDirectory(prefix='wanxiangtai-lead-')
+        try:
+            app = create_app({
+                'TESTING': True,
+                'DATABASE_PATH': os.path.join(temp_dir.name, 'dashboard.db'),
+            })
+            response = app.test_client().post('/api/wanxiangtai/import', json={
+                'payload': {'data': {'list': [
+                    {'date': '2026-11-08', 'promotionId': 'lead-1', 'charge': 10,
+                     'click': 20, 'adPv': 300, 'alipayInshopAmt': 50,
+                     'inshopUv': 8, 'inshopPotentialUv': 3,
+                     'inshopPotentialUvRate': 0.9},
+                    # 不带潜客字段的行不该写空行污染表。
+                    {'date': '2026-11-08', 'promotionId': 'no-lead', 'charge': 5,
+                     'click': 1, 'adPv': 10, 'alipayInshopAmt': 5},
+                ]}},
+                'report_type': 'item_promotion', 'split_type': 'day',
+                'start_date': '2026-11-08', 'end_date': '2026-11-08',
+            })
+            self.assertEqual(response.status_code, 201)
+            with app.app_context():
+                from db import get_db
+                with get_db() as conn:
+                    rows = [dict(row) for row in conn.execute(
+                        '''SELECT product_id, inshop_uv, potential_uv,
+                                  potential_uv_rate, ad_pv
+                           FROM promotion_lead_daily ORDER BY product_id''')]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['product_id'], 'lead-1')
+            self.assertEqual(rows[0]['inshop_uv'], 8)
+            self.assertEqual(rows[0]['potential_uv'], 3)
+            # 平台字段写 0.9 是假的：有分子分母时一律重算成 3/8。
+            self.assertAlmostEqual(rows[0]['potential_uv_rate'], 3 / 8, places=6)
+            self.assertEqual(rows[0]['ad_pv'], 300)
+        finally:
+            temp_dir.cleanup()
+
+    def test_lead_parse_skips_rows_without_prospect_fields(self):
+        parsed = WanxiangtaiService.parse_report_payload(
+            {'data': {'list': [
+                {'promotionId': 'p1', 'charge': 1, 'inshopUv': 10, 'inshopPotentialUv': 4},
+                {'promotionId': 'p2', 'charge': 1},
+                {'charge': 1, 'inshopUv': 10, 'inshopPotentialUv': 4},
+            ]}},
+            'item_promotion', 'day', '2026-11-08', '2026-11-08',
+        )
+        self.assertEqual(len(parsed['leads']), 1)
+        lead = parsed['leads'][0]
+        self.assertEqual(lead['product_id'], 'p1')
+        self.assertAlmostEqual(lead['potential_uv_rate'], 0.4, places=6)
+
     def test_import_rejects_report_when_requested_impressions_are_absent_everywhere(self):
         temp_dir = tempfile.TemporaryDirectory(prefix='wanxiangtai-missing-impressions-')
         try:

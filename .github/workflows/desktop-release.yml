@@ -197,9 +197,12 @@ jobs:
           MAC_KEYCHAIN_PASSWORD: ${{ secrets.MAC_KEYCHAIN_PASSWORD }}
         run: |
           if [ -z "$MAC_CERT_P12" ]; then
-            echo "::warning::MAC_CERT_P12 未配置，本次构建退回 ad-hoc 签名（有 bundle 封印、无公证）"
-            echo "has_cert=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            # 公开分发不允许 ad-hoc：ad-hoc 包只有封印、没有开发者签名，用户下载后
+            # 仍被 Gatekeeper 拦（提示从「已损坏」变成「无法验证开发者」），发出去等于
+            # 把同一个问题换个文案再发一次。本地构建要 ad-hoc 请设 MAC_ADHOC=1
+            # 后执行 desktop 的 dist:mac 脚本，不走这条发布链路。
+            echo "::error::缺少 MAC_CERT_P12：公开发布必须用 Developer ID 签名并公证，构建终止"
+            exit 1
           fi
           keychain="$RUNNER_TEMP/signing.keychain-db"
           printf '%s' "$MAC_CERT_P12" | openssl base64 -d -A -out "$RUNNER_TEMP/cert.p12"
@@ -220,24 +223,37 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          MAC_ADHOC: ${{ steps.signing.outputs.has_cert == 'true' && '0' || '1' }}
+          MAC_ADHOC: '0'
         run: |
           python scripts/sync_desktop_version.py
           python scripts/build_backend.py
-          # 无证书时 MAC_ADHOC=1 → desktop/scripts/dist-mac.cjs 换用 overlay 配置
-          # 把 mac.identity 钉成 "-" 做 ad-hoc 签名。不要用 CLI 的 dot-notation
-          # 覆盖（config.mac.identity）：yargs 会把值当 config 路径，报 ENOENT。
+          # 证书已在上一阶段强制校验，这里固定走 electron-builder.yml 的
+          # Developer ID 签名 + 公证路径；ad-hoc overlay 只供本地自测使用。
           npm run dist:mac --prefix desktop -- --${{ matrix.arch }}
       - name: Verify macOS signature and notarization
         shell: bash
-        env:
-          HAS_CERT: ${{ steps.signing.outputs.has_cert }}
         run: |
           # electron-builder 对默认架构(x64)写 release/mac，非默认架构写 release/mac-<arch>。
           # 这里按目录匹配，避免把 -x64 后缀写死导致找不到 bundle。
           app_dir=$(ls -d desktop/release/mac* | head -n 1)
           echo "验签目录: $app_dir"
-          python scripts/verify_mac_release.py "$app_dir" --require-developer-id "$HAS_CERT"
+          python scripts/verify_mac_release.py "$app_dir" --require-developer-id true --require-notarization
+      - name: Audit shipped artifact signature
+        shell: bash
+        run: |
+          # 上面验的是 release 目录里的 .app；用户下载的是 zip/dmg。这里直接对最终
+          # 产物做 Mach-O 签名审计：ad-hoc 包同样带 CodeResources 封印，只有 CMS
+          # 里真的带证书链才说明 Gatekeeper 会放行。
+          shopt -s nullglob
+          zips=(desktop/release/*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "::error::release 目录里没有 zip 产物"
+            exit 1
+          fi
+          for artifact in "${zips[@]}"; do
+            echo "审计产物: $artifact"
+            python scripts/inspect_mac_signature.py "$artifact"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: mac-${{ matrix.arch }}

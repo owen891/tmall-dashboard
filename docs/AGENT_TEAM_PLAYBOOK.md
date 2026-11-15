@@ -232,9 +232,30 @@ L3 审核        （独立 verifier，隔离上下文）  ─┤ 错峰流水线
 
 ### 5.3 本仓库的验收命令清单
 
-> 以下命令均已确认脚本存在，且全部门禁已在本机跑通（2026-10-04）。**当前实测基线**：`pytest tests/ -q` → **929 passed / 94 subtests passed / 0 failed**（约 157 秒）；`scripts/test_all.ps1` → **5 步全过、输出 `TEST_ALL_OK`**（unittest 894 项 + 15 项）。
+> 以下命令均已确认脚本存在，且全部门禁已在本机跑通（2026-10-04）。**当前实测基线**：`pytest tests/ -q` → **929 passed / 94 subtests passed / 0 failed**（约 157 秒）【已作废 2026-10-26：裸 pytest 不是验收基线，见 5.3.1】；`scripts/test_all.ps1` → **5 步全过、输出 `TEST_ALL_OK`**（unittest 894 项 + 15 项）【数字已作废 2026-10-26：现输出 `QUALITY_GATES_OK`，见 5.3.1】。
 > 历史基线：本轮备份轮转改动**之前**为 `912 passed / 0 failed`；`docs/UI_ACCEPTANCE_20261001.md` 里的 `862 passed` 已**过期两轮**，不要再引用。
 > 若出现 `test_desktop_runtime` 路径失败，先查 5.4 ③ 的完整性标签；**门禁整体红了先走 6.1 的归因阶梯**（可能只是并发写入的瞬态）。两条都不要靠改测试来"修绿"。
+
+#### 5.3.1 验收基线修正（2026-10-26 实测）
+
+**唯一有效基线是门禁脚本，不是裸 pytest。**
+
+| 项 | 命令 | 通过标准 |
+|---|---|---|
+| 权威门禁 | `Set-ExecutionPolicy -Scope Process Bypass -Force` 后 `& ./scripts/test_all.ps1 -Python .venv\Scripts\python.exe` | 输出 `QUALITY_GATES_OK` |
+| 等价入口 | `./.venv/Scripts/python.exe scripts/run_quality_gates.py --tier fast` | 输出 `QUALITY_GATES_OK` |
+
+实测数据（2026-10-26，分支 `codex/nui-ui-optimization`，venv Python 3.14.4）：pytest 门禁步 `8 failed / 1342 passed / 1 skipped / 1 deselected` → 收集数 **1352**；同一工作树裸跑 `pytest tests/ -q` 为 `40 failed / 1311 passed / 1 skipped` → 收集数同为 **1352**。**两个数字都不是"总数差 10"，1342 是 passed 计数、1352 是收集数**，此前引用这两个数时口径混用过。
+
+裸 pytest 不可作基线的三条硬理由：
+
+1. **环境泄漏**：shell 里的 `TMALL_LEGACY_SHOP_ID` / `TMALL_CATEGORY_LABEL` 会被 pytest 子进程继承，`db.py:49` 的 `default = default or legacy_shop_id() or 'default'` 据此改变默认店铺解析，种子数据的品类标签与断言不一致。门禁在 `scripts/run_quality_gates.py:57` 已显式剥离这两个变量（注释见 51-54 行），裸 pytest 不剥。
+2. **编码**：门禁注入 `PYTHONUTF8=1`（`scripts/run_quality_gates.py:72`），掩盖了 `scripts/gate_pytest_plugin.py` 里 `read_text()` 未指定编码的缺陷；裸跑在中文 Windows 上回落 GBK 会 `UnicodeDecodeError`。该缺陷已于 2026-10-26 修复（两处补 `encoding='utf-8'`）。
+3. **集成专用用例设计上不 skip**：`tests/test_ui_system_contract.py:357` 的 docstring 原文是 *"Integration-only: require the runner-owned service/browser, never skip."*，它断言 `TMALL_GATE_BROWSER_SCOPE`（`run_quality_gates.py:190` 注入）与 `TMALL_SMOKE_BASE`（`:184` 注入）。裸跑必红是**正确行为**，不是缺陷，不得改成 skip。
+
+**因此：不要新增 `tests/conftest.py` 去全局剥离部署变量。** 那会让"测试忘记显式声明前提"这类真缺陷更难发现，且裸 pytest 仍然不会绿（第 3 条永远红）。正确做法是测试内部用 `monkeypatch.setenv` 显式设定前提，验收一律走门禁。
+
+`test_all.ps1` 的调用陷阱：`scripts/test_all.ps1:10` 在 `$env:TMALL_TEST_PYTHON` 未设时回落 `python`，会命中 Microsoft Store 的占位程序并直接 `exit 1`（报 `Python was not found`）。**必须显式传 `-Python .venv\Scripts\python.exe`**。
 
 | 范围 | 命令 | 通过标准 |
 |---|---|---|

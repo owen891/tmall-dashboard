@@ -11,7 +11,8 @@ _allowed_skips = []
 
 
 def allowed_existing_skip(nodeid, reason):
-    manifest = json.loads(Path(__file__).with_name('quality_gates.json').read_text())
+    # 显式 utf-8：中文 Windows 的 locale 编码是 GBK，清单含非 ASCII 会解码失败。
+    manifest = json.loads(Path(__file__).with_name('quality_gates.json').read_text(encoding='utf-8'))
     for entry in manifest.get('existing_skip_allowlist', []):
         if entry['nodeid'] != nodeid or entry['reason'] != reason:
             continue
@@ -46,7 +47,7 @@ def record_skip(report):
 
 
 def pytest_collection_modifyitems(config, items):
-    manifest = json.loads(Path(__file__).with_name('quality_gates.json').read_text())
+    manifest = json.loads(Path(__file__).with_name('quality_gates.json').read_text(encoding='utf-8'))
     browser = set(manifest['browser_pytest_nodes'])
     if os.environ.get('TMALL_GATE_PYTEST_PHASE') == 'browser':
         if {item.nodeid for item in items} != browser:
@@ -72,7 +73,13 @@ def pytest_runtest_teardown(item, nextitem):
     """
     import gc
     import sqlite3
-    leaked = [obj for obj in gc.get_objects() if isinstance(obj, sqlite3.Connection)]
+    try:
+        leaked = [obj for obj in gc.get_objects() if isinstance(obj, sqlite3.Connection)]
+    except MemoryError:
+        # gc.get_objects() 会物化全部存活对象；内存吃紧时（如刚跑完大分区分
+        #  acceptance 用例）可能直接 MemoryError。清理是 best-effort，宁可跳过
+        #  本轮 drain 也不能把清理逻辑变成门禁失败点（2026-11-12 实测）。
+        return
     if not leaked:
         return  # 没有泄漏时完全不干预 GC/文件句柄，避免影响其它测试
     for obj in leaked:

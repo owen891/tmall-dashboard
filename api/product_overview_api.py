@@ -199,20 +199,47 @@ def product_overview_matrix():
 
 @product_overview_bp.post("/api/product-overview/matrix/apply-tier")
 def product_overview_matrix_apply():
-    """把算法分层写回 products.tier：仅覆盖空值或算法自填（tier_source=matrix）的行。"""
-    from services.product_matrix_service import apply_tier_writeback, product_matrix
+    """把 XMind 六档口径写回 products.tier（tier_source=xmind-auto）。
+
+    2026-10-28 切换：原入口走 `services.product_matrix_service.apply_tier_writeback`
+    的净费比三分法（费比≥30% → 引流款 / 利润>0 且费比<10% → 利润款 / 无花费 → 动销款），
+    商品页因此把大批有花费的商品全标成「引流款」。现在统一走
+    `services.product_tier_service.apply_tier_writeback`，与复盘页「产品分层（本期）」
+    卡片同一口径。路由名保留，前端按钮不用改。
+    """
+    from services.product_matrix_service import product_matrix, resolve_period, _period_range
+    from services.product_tier_service import apply_tier_writeback
     period = request.args.get("period", "").strip() or None
     category_filters = category_filters_from_request()
     shop_id = current_request_shop_id() or get_shop_id()
     with get_db() as conn:
-        matrix = product_matrix(conn, period, category_label=category_filters.get("shop_label"), shop_id=shop_id)
-        if not matrix.get("available"):
+        month_key = resolve_period(conn, period, shop_id)
+        if not month_key:
             return failure("NO_DATA", "当前周期没有可分层的商品数据", status=422)
-        result = apply_tier_writeback(conn, matrix)
+        start, end = _period_range(month_key)
+        category_label = category_filters.get("shop_label")
+        product_ids = None
+        if category_label:
+            rows = conn.execute(
+                "SELECT product_id FROM products "
+                "WHERE shop_label = ? OR instr(',' || shop_label || ',', ',' || ? || ',') > 0",
+                (category_label, category_label),
+            ).fetchall()
+            product_ids = [str(row[0]) for row in rows]
+            if not product_ids:
+                return failure("NO_DATA", "当前品类下没有商品", status=422)
+        result = apply_tier_writeback(conn, end, shop_id=shop_id, product_ids=product_ids)
         conn.commit()
+    if not result.get("updated") and not result.get("unchanged"):
+        return failure("NO_DATA", "当前周期没有可分层的商品数据", status=422)
     return success(
-        {"period": matrix.get("month"), **result},
-        evidence=[{"source": "products.tier", "period": matrix.get("month"),
+        {
+            "period": month_key,
+            "window": result.get("window"),
+            **{key: result.get(key) for key in
+               ("updated", "unchanged", "skipped_locked", "counts")},
+        },
+        evidence=[{"source": "products.tier", "period": month_key,
                    "updated": result.get("updated", 0)}],
     )
 

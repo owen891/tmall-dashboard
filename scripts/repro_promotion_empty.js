@@ -14,8 +14,8 @@ const OUT = path.join(__dirname, '..', 'logs', `repro_promotion_${START}_${END}.
 const CHROME = process.env.TMALL_CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 
 (async () => {
-  const { chromium } = require('playwright');
-  const browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  const { launchLocalBrowser } = require('./lib/local-browser.cjs');
+  const browser = await launchLocalBrowser({ executablePath: CHROME });
   const page = await browser.newPage({ viewport: { width: 1500, height: 1200 } });
 
   const log = [];

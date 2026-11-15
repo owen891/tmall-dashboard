@@ -30,8 +30,8 @@ const profitRows = () => [...document.querySelectorAll('#categoryDashboardProfit
   .map((node) => `${(node.querySelector('span')?.innerText || '').trim()}=${(node.querySelector('strong')?.innerText || '').trim()}`);
 
 (async () => {
-  const { chromium } = require('playwright');
-  const browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  const { launchLocalBrowser } = require('./lib/local-browser.cjs');
+  const browser = await launchLocalBrowser({ executablePath: CHROME });
   const page = await browser.newPage({ viewport: { width: 1500, height: 1200 } });
   const errors = [];
   const IGNORE = /icon name was not found|gitcode\.com|ERR_FAILED|status of 404/;

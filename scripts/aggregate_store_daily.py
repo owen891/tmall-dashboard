@@ -261,7 +261,24 @@ def main(argv=None):
     if args.apply:
         from scripts.backup_database import backup_database
 
-        backup = backup_database(db_path, args.backup_destination)
+        # prune=False 是必须的，不是可选优化（2026-10-27 实测事故）。
+        #
+        # prune_verified_backups() 在删除前要对目录内**每一个**代数重验，而它发生在
+        # 写库之前。聚合自己建的快照是**当次写库前的回滚点**，成功路径由
+        # aggregate_store_daily_task.ps1 立即删除；它不承担长期恢复职责，
+        # 所以不需要在这里替它做留存轮换。留存轮换的唯一 owner 是
+        # run_daily_backup.ps1（scripts/backup_database.py CLI）。
+        #
+        # 另一个同等致命的成本：库 22GB / 3840 万行时，写前快照的 full 校验
+        # （逐行 json.dumps 的 sha256 + PRAGMA integrity_check）单次就要数小时
+        # ——integrity_check 实测 >7 分钟、quick_check >3 分钟、全表逐值哈希
+        # 干脆跑不完。于是 09:21 / 10:38 / 13:00 三次自动聚合都被 PT2H 墙钟砍掉
+        # （LastTaskResult=0x41306），store_daily_facts 一行都没写进去。
+        # 现在 profile 按库大小自动选择：小库仍走 full（逐值 sha256 +
+        # integrity_check，测试夹具全部走这条）；大库走 structural
+        # （page_count/page_size/schema_version + 每表行数、金额合计、日期
+        # MIN/MAX，实测 2.2 秒），能发现错文件/截断/缺行/金额漂移，且在预算内完成。
+        backup = backup_database(db_path, args.backup_destination, prune=False)
         if not backup['ok']:
             raise RuntimeError('database backup integrity check failed')
 
@@ -307,6 +324,16 @@ def main(argv=None):
                     )
 
         if args.apply:
+            # 写库必须 bump：Web 进程把 mutation generation 拼进 API 缓存键。
+            # 不 bump 的话聚合写完了、页面仍命中 30~60s 的旧缓存键，
+            # 表现就是「明明重跑过汇总，数字还是旧的」。
+            # 迁移未跑过 / 测试夹具没有该表时静默跳过，不能因此打断写库。
+            if inserted or updated:
+                try:
+                    from utils.cache import bump_mutation_generation
+                    bump_mutation_generation(connection)
+                except Exception:  # noqa: BLE001 - 见上：缓存失效失败不应回滚数据
+                    pass
             connection.commit()
         else:
             connection.rollback()

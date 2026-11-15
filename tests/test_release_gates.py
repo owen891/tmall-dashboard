@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -160,12 +161,11 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertIn('security set-key-partition-list', workflow)
         self.assertIn('secrets.APPLE_TEAM_ID', workflow)
         self.assertIn('scripts/verify_mac_release.py', workflow)
-        self.assertIn('--require-developer-id', workflow)
-        # 证书缺失时必须显式退到 ad-hoc，而不是让 electron-builder 悄悄跳过签名。
-        # 走独立 overlay 配置：CLI 的 `-c.mac.identity=-` 会被 yargs 当成 config
-        # 文件路径（ENOENT: open '...\.mac.identity=-'），不能用在构建命令里。
+        self.assertIn('--require-developer-id true --require-notarization', workflow)
+        # 证书缺失时必须直接失败，而不是让 electron-builder 悄悄跳过签名。
+        # 本地 ad-hoc 构建走独立 overlay 配置：CLI 的 `-c.mac.identity=-` 会被
+        # yargs 当成 config 文件路径（ENOENT: open '...\.mac.identity=-'）。
         self.assertNotIn('-c.mac.identity=', workflow)
-        self.assertIn('MAC_ADHOC', workflow)
 
         package = pathlib.Path(PROJECT_ROOT, 'desktop', 'package.json').read_text(encoding='utf-8')
         self.assertIn('scripts/dist-mac.cjs', package)
@@ -182,6 +182,52 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertIn('_CodeSignature', verifier)
         self.assertIn('codesign', verifier)
         self.assertIn('stapler', verifier)
+
+    def test_macos_release_requires_certificate_and_never_adhoc(self):
+        """CI 发布链路必须硬性要求证书，且不存在 ad-hoc 回退。
+
+        ad-hoc 包只有封印没有开发者签名，用户下载后仍会被 Gatekeeper 拦；
+        发布链路一旦允许它通过，就等于把「文件已损坏」换个文案再发一次。
+        """
+        workflow = pathlib.Path(PROJECT_ROOT, '.github', 'workflows', 'desktop-release.yml').read_text(encoding='utf-8')
+        signing_block = workflow.split('id: signing', 1)[1].split('name: Build macOS package', 1)[0]
+        self.assertIn('if [ -z "$MAC_CERT_P12" ]', signing_block)
+        self.assertIn('exit 1', signing_block)
+        # 空证书分支只能直接失败：不许写 has_cert=false，也不许提示退回 ad-hoc。
+        self.assertNotIn('has_cert=false', signing_block)
+        self.assertNotIn('ad-hoc 签名', signing_block)
+
+        build_block = workflow.split('name: Build macOS package', 1)[1].split('name: Verify macOS', 1)[0]
+        self.assertIn("MAC_ADHOC: '0'", build_block)
+
+        verify_block = workflow.split('name: Verify macOS', 1)[1].split('uses: actions/upload-artifact', 1)[0]
+        self.assertIn('--require-notarization', verify_block)
+        self.assertNotIn('notarization_args', verify_block)
+        # 只验 .app 不够：用户下载的是 zip，ad-hoc 包同样带封印，必须审产物。
+        self.assertIn('scripts/inspect_mac_signature.py', verify_block)
+        self.assertIn('Audit shipped artifact signature', workflow)
+
+
+class MacNotarizationVerifierTests(unittest.TestCase):
+    def test_require_notarization_rejects_adhoc_signature(self):
+        from scripts import verify_mac_release
+
+        with tempfile.TemporaryDirectory(prefix='mac-notarization-test-') as temp_dir:
+            app = pathlib.Path(temp_dir) / 'Fixture.app'
+            executable_dir = app / 'Contents' / 'MacOS'
+            executable_dir.mkdir(parents=True)
+            (executable_dir / 'Dashboard').touch()
+            signature_dir = app / 'Contents' / '_CodeSignature'
+            signature_dir.mkdir()
+            (signature_dir / 'CodeResources').touch()
+
+            with mock.patch.object(verify_mac_release, 'check_signature', return_value=[]), \
+                    mock.patch.object(verify_mac_release, 'signing_authority', return_value=('-', '')), \
+                    mock.patch.object(verify_mac_release, 'check_notarization') as notarization_check:
+                result = verify_mac_release.verify(app, require_developer_id=False, require_notarization=True)
+
+        self.assertEqual(result, 1)
+        notarization_check.assert_not_called()
 
 
 if __name__ == '__main__':

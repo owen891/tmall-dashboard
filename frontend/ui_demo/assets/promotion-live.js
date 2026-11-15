@@ -14,7 +14,10 @@
   function format(row, key, kind = 'number') {
     const status = row.metric_availability?.[key];
     const value = row[key];
-    const formatter = kind === 'money' || kind === 'moneyNullable' ? money : kind === 'ratio' ? ratio : kind === 'percent' ? percent : number;
+    // percentNullable/moneyNullable 都是「缺失显示 --」的语义；percentNullable 仅为列定义可读性。
+    const formatter = kind === 'money' || kind === 'moneyNullable' ? money
+      : kind === 'percent' || kind === 'percentNullable' ? percent
+      : kind === 'ratio' ? ratio : number;
     if (status === 'missing-fields') return '--（未提供）';
     if (status === 'insufficient-data') return '--（不可计算）';
     const display = formatter(value);
@@ -32,7 +35,7 @@
   function valueText(row, key, kind = 'number') {
     const status = row.metric_availability?.[key];
     if (status === 'missing-fields' || status === 'insufficient-data') return '--';
-    const formatter = kind === 'money' || kind === 'moneyNullable' ? money : kind === 'ratio' ? ratio : kind === 'percent' ? percent : number;
+    const formatter = kind === 'money' || kind === 'moneyNullable' ? money : kind === 'percent' || kind === 'percentNullable' ? percent : kind === 'ratio' ? ratio : number;
     return formatter(row[key]);
   }
   function statusLabel(row, key) {
@@ -51,7 +54,9 @@
   }
   function summarize(rows) {
     const result = { metric_availability: {}, metric_coverage: {} };
-    ['ad_spend', 'attributed_payment_amount', 'direct_payment_amount', 'indirect_payment_amount', 'impressions', 'clicks', 'payment_buyers', 'link_gsv'].forEach((key) => {
+    // 新增 link_refund_amount / link_operating_profit / link_gross_profit：
+    // 前端「当前页」汇总行与后端 _summary 同口径——绝对额求和，比率在下方 dependency 重算。
+    ['ad_spend', 'attributed_payment_amount', 'direct_payment_amount', 'indirect_payment_amount', 'impressions', 'clicks', 'payment_buyers', 'link_gsv', 'link_net_sales', 'link_refund_amount', 'link_operating_profit', 'link_gross_profit'].forEach((key) => {
       const values = rows.filter((row) => present(row[key]));
       result[key] = values.length ? values.reduce((sum, row) => sum + Number(row[key]), 0) : null;
       const parts = rows.map((row) => row.metric_coverage?.[key]).filter(Boolean);
@@ -60,7 +65,8 @@
       result.metric_coverage[key] = { observed_rows: parts.length ? observed : values.length, expected_rows: parts.length ? expected : rows.length, source: parts[0]?.source || 'aggregate_rows' };
       result.metric_availability[key] = !values.length ? 'missing-fields' : values.length < rows.length || rows.some((row) => row.metric_availability?.[key] === 'partial') ? 'partial' : 'available';
     });
-    [['roi', 'attributed_payment_amount', 'ad_spend'], ['ctr', 'clicks', 'impressions'], ['cvr', 'payment_buyers', 'clicks'], ['expense_ratio', 'ad_spend', 'link_gsv']].forEach(([key, numerator, denominator]) => {
+    [['roi', 'attributed_payment_amount', 'ad_spend'], ['ctr', 'clicks', 'impressions'], ['cvr', 'payment_buyers', 'clicks'], ['expense_ratio', 'ad_spend', 'link_gsv'],
+     ['refund_rate', 'link_refund_amount', 'link_gsv'], ['profit_rate', 'link_operating_profit', 'link_gsv']].forEach(([key, numerator, denominator]) => {
       const states = [result.metric_availability[numerator], result.metric_availability[denominator]];
       const status = states.includes('missing-fields') ? 'missing-fields' : states.includes('partial') ? 'partial' : result[denominator] === 0 ? 'insufficient-data' : 'available';
       result[key] = status === 'available' ? result[numerator] / result[denominator] : null;
@@ -237,10 +243,14 @@
   };
   const storedFieldPreferences = loadFieldPreferences();
   const initialPromotionParams = new URLSearchParams(window.location.search);
+  // 智效引擎式表格状态：盈亏着色开关与汇总行作用域，跨会话记住。
+  const PNL_STORAGE_KEY = 'promotion.showPnl';
+  const storedShowPnl = (() => { try { return window.localStorage.getItem(PNL_STORAGE_KEY) === '1'; } catch { return false; } })();
   const state = {
     period: '', rows: [], planRows: [], breakdowns: {}, alerts: [], availableGrains: [], activeTab: initialPromotionParams.get('tab') || 'products', dialogTab: 'products', promotionDetailTab: 'overview', promotionDetailProduct: null, promotionDetailUnits: [], promotionDetailSource: 'available', token: 0, promotionDetailRequest: 0,
     dialogReturnFocus: null, fieldDialogReturnFocus: null, chart: null, settings: null, capabilities: {}, customTemplates: loadCustomTemplates(),
     demoTabs: new Set(),
+    summary: null, summaryScope: 'all', showPnl: storedShowPnl,
     selectedFields: Object.fromEntries(Object.entries(tabDefinitions).map(([key, definition]) => [key, [...definition.templates[0].fields]])),
     activeTemplate: Object.fromEntries(Object.entries(tabDefinitions).map(([key, definition]) => [key, definition.templates[0].id])),
   };
@@ -294,11 +304,19 @@
     return String(value).slice(0, 7);
   }
 
+  // `YYYY-MM` 的真实月末（28/29/30/31）。`${period}-31` 在 30 天月（如 11 月）
+  // 是无效日期，后端 date.fromisoformat 直接 422——必须按月算月末。
+  function monthEndIso(period) {
+    const [year, month] = String(period || '').split('-').map(Number);
+    if (!year || !month || month < 1 || month > 12) return new Date().toISOString().slice(0, 10);
+    return `${period}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
+  }
+
   function promotionPath(detail, groupBy = 'product') {
     const range = detail || window.TmallDateRange?.getState?.() || {};
     const query = new URLSearchParams({
       start: range.startDate || `${state.period}-01`,
-      end: range.endDate || `${state.period}-31`,
+      end: range.endDate || monthEndIso(state.period),
       group_by: groupBy,
     });
     [['channel', '[data-promotion-channel]'], ['campaign_id', '[data-promotion-campaign]'], ['unit_id', '[data-promotion-unit]'], ['product_id', '[data-promotion-product]']].forEach(([key, selector]) => {
@@ -322,6 +340,24 @@
       }
     });
     $('[data-promotion-kpi="products"]').textContent = number(rows.length);
+    // 智效引擎利润口径：利润总额 + 亏损商品数/亏损额（基于商品行 operating_profit）。
+    const profitRows = rows.filter((row) => row.link_operating_profit != null);
+    const profitValues = profitRows.map((row) => Number(row.link_operating_profit));
+    const profitTotal = profitValues.length ? profitValues.reduce((sum, value) => sum + value, 0) : null;
+    const lossRows = profitValues.filter((value) => value < 0);
+    const lossTotal = lossRows.length ? lossRows.reduce((sum, value) => sum + value, 0) : null;
+    const profitNode = $('[data-promotion-kpi="profit"]');
+    if (profitNode) profitNode.textContent = profitTotal == null ? '--（未提供）' : money(profitTotal);
+    const profitStatus = $('[data-promotion-kpi-status="profit"]');
+    if (profitStatus) {
+      const missingProfit = rows.length > 0 && profitRows.length < rows.length;
+      profitStatus.textContent = rows.length && missingProfit && !profitRows.length ? '未提供' : '';
+      profitStatus.hidden = !profitStatus.textContent;
+    }
+    const lossCountNode = $('[data-promotion-kpi="loss_products"]');
+    if (lossCountNode) lossCountNode.textContent = lossRows.length ? `${lossRows.length} 个` : '0 个';
+    const lossAmountNode = $('[data-promotion-kpi="loss_amount"]');
+    if (lossAmountNode) lossAmountNode.textContent = lossTotal != null && lossRows.length ? money(lossTotal) : '';
     $('[data-promotion-kpi-note]').textContent = `${state.period || '--'} 商品口径`;
     const fields = [['推广花费', 'ad_spend', 'money'], ['推广成交', 'attributed_payment_amount', 'money'], ['推广 ROI', 'roi', 'ratio'], ['费比', 'expense_ratio', 'percent'], ['点击率', 'ctr', 'percent'], ['商品支付转化率', 'cvr', 'percent'], ['直接付费成交', 'direct_payment_amount', 'money'], ['间接付费成交', 'indirect_payment_amount', 'money'], ['点击量', 'clicks', 'number'], ['展现量', 'impressions', 'number'], ['付费成交占比', 'paid_share', 'percent']];
     const issues = fields.filter(([, key]) => promotionMetrics.statusLabel(summary, key));
@@ -370,6 +406,11 @@
       paid_share: promotionMetrics.valueText(quality, 'paid_share', 'percent'),
       alerts: `${alerts.length} 条`,
     };
+    // 利润信号：行级利润求和；全缺失时显示「未提供」而不是 0。
+    const profitList = list.filter((row) => row.link_operating_profit != null).map((row) => Number(row.link_operating_profit));
+    const profitSum = profitList.length ? profitList.reduce((sum, value) => sum + value, 0) : null;
+    const lossCount = profitList.filter((value) => value < 0).length;
+    signals.profit = profitSum == null ? '未提供' : money(profitSum);
     Object.entries(signals).forEach(([key, value]) => { const node = $(`[data-promotion-signal="${key}"]`); if (node) node.textContent = value; });
     ['roi', 'cvr', 'paid_share'].forEach((key) => {
       const node = $(`[data-promotion-signal-status="${key}"]`);
@@ -378,15 +419,22 @@
     const roiNode = $('[data-promotion-signal="roi"]');
     const cvrNode = $('[data-promotion-signal="cvr"]');
     const paidNode = $('[data-promotion-signal="paid_share"]');
+    const profitNode = $('[data-promotion-signal="profit"]');
     if (roiNode) roiNode.dataset.tone = tone;
     if (cvrNode) cvrNode.dataset.tone = cvr == null ? 'muted' : cvr >= .05 ? 'success' : cvr >= .025 ? 'warning' : 'danger';
     if (paidNode) paidNode.dataset.tone = paidShare == null ? 'muted' : paidShare >= .4 ? 'warning' : 'success';
+    if (profitNode) profitNode.dataset.tone = profitSum == null ? 'muted' : profitSum < 0 ? 'danger' : 'success';
     const alertNode = $('[data-promotion-signal="alerts"]');
     if (alertNode) alertNode.dataset.tone = alerts.length ? 'danger' : 'success';
     if (insightTitle && insightCopy) {
+      // 「投产虚高」优先提示：ROI 健康（>=1.5）但商品利润为负，是智效引擎利润口径的核心价值。
+      const profitOverInvest = profitSum != null && profitSum < 0 && roi != null && roi >= 1.5;
       if (!list.length) {
         insightTitle.textContent = '当前筛选范围暂无推广经营数据';
         insightCopy.textContent = '先导入对应日期的推广明细，再查看计划、商品和趋势判断。';
+      } else if (profitOverInvest) {
+        insightTitle.textContent = '投产虚高：ROI 达标但商品利润为负';
+        insightCopy.textContent = `当前推广 ROI ${roi.toFixed(2)}、商品利润合计 ${money(profitSum)}（${lossCount} 个商品亏损），ROI 掩盖了亏损；按「处理优先级」先处理高亏损商品。`;
       } else if (roi == null) {
         insightTitle.textContent = '推广输入未完整，暂不判断投产高低';
         insightCopy.textContent = promotionMetrics.format(quality, 'roi', 'ratio');
@@ -987,24 +1035,53 @@
     }
   }
 
+  function priorityBadge(level) {
+    const badge = element('span', 'priority-badge', level || '--');
+    badge.dataset.level = level || '--';
+    return badge;
+  }
+
+  function summaryRowFor(rows, scope) {
+    // 智效引擎「全部/当前页」汇总行：绝对额求和、比率重算（summarize 的依赖公式）。
+    // 「全部」优先用后端 summary（与 KPI 同源）；后端缺失或「当前页」时本地对传入行重算。
+    const summary = scope === 'page' || !state.summary ? promotionMetrics.summarize(rows) : state.summary;
+    if (!summary) return null;
+    const row = { ...summary, priority_level: null, product_id: '', title: '', _isSummary: true };
+    // 后端 summary 不带商品列占位；补充标题列文案
+    row.__label = scope === 'page' ? '当前页汇总' : '全部汇总';
+    return row;
+  }
+
   function renderFieldRows(tab, rows) {
     const columns = selectedColumns(tab);
     $('[data-promotion-visible-field-count]').textContent = `${columns.length} 个字段`;
     const root = $('[data-promotion-table-root]');
     if (!root) return;
+    const isProducts = tab === 'products';
+    // 汇总行作用域：默认「全部」，用户可切「当前页」；只有 products TAB 提供。
+    const scope = isProducts && state.summaryScope === 'page' ? 'page' : 'all';
+    const summaryRow = isProducts && rows.length ? summaryRowFor(rows, scope) : null;
+    const showPnl = isProducts && state.showPnl;
     root.replaceChildren(promotionTable({
       caption: activeDefinition(tab).title,
       tableClass: 'promotion-table',
       columns: columns.map((column) => ({
         key: column.key,
         label: column.label,
-        numeric: Boolean(column.format),
+        group: column.group || '',
+        numeric: Boolean(column.format) && column.key !== 'priority_level',
         className: column.format ? 'promotion-metric-cell' : '',
-        render: (_value, row) => {
+        render: (value, row, rowIndex, columnIndex, isFooter) => {
+          if (row._isSummary) {
+            if (column.key === 'product') return element('strong', '', row.__label);
+            if (column.key === 'priority_level' || column.key === 'action') return '';
+            return promotionMetrics.format(row, column.key, column.format);
+          }
           if (column.key === 'product') return TmallUI.productIdentity({
             title: productTitle(row), id: productId(row), imageUrl: row.image_url,
             className: 'promotion-product-identity',
           });
+          if (column.key === 'priority_level') return priorityBadge(row.priority_level);
           if (column.key === 'action') {
             const button = element('button', 'ui-button ui-button--ghost', '明细');
             button.type = 'button';
@@ -1012,17 +1089,22 @@
             button.addEventListener('click', () => openPromotionDetail(row, button));
             return button;
           }
-          const value = column.format
+          const display = column.format
             ? promotionMetrics.compact(row, column.key, column.format)
             : formatField(fieldValue(row, column, tab), column.format);
           const title = column.format ? promotionMetrics.compactTitle(row, column.key, column.format) : '';
-          if (!title) return value;
-          const metricNode = element('span', `promotion-metric-cell promotion-metric-cell--${row.metric_availability?.[column.key] || 'partial'}`, value);
+          if (!title) return display;
+          const metricNode = element('span', `promotion-metric-cell promotion-metric-cell--${row.metric_availability?.[column.key] || 'partial'}`, display);
           metricNode.title = title;
           return metricNode;
         },
       })),
       rows,
+      footerRows: summaryRow ? [summaryRow] : [],
+      rowClassName: showPnl && isProducts ? (row) => {
+        if (row._isSummary || row.link_operating_profit == null) return '';
+        return Number(row.link_operating_profit) < 0 ? 'is-loss' : 'is-profit';
+      } : '',
       emptyMessage: `${activeDefinition(tab).empty} 可调整日期范围，或先导入对应月度报表。`,
     }));
   }
@@ -1119,7 +1201,7 @@
     const level = $('[data-promotion-drill-level]').value; const range = window.TmallDateRange?.getState?.() || {};
     if (Object.keys(state.capabilities).length && !DemoApi.can({ capabilities: state.capabilities }, 'can_drilldown')) return toast('当前数据不可下钻');
     if (!state.availableGrains.includes(level)) return toast('当前数据未导入该下钻粒度');
-    const query = new URLSearchParams({start:range.startDate || `${state.period}-01`, end:range.endDate || `${state.period}-31`, group_by:level});
+    const query = new URLSearchParams({start:range.startDate || `${state.period}-01`, end:range.endDate || monthEndIso(state.period), group_by:level});
     [['channel','[data-promotion-channel]'],['campaign_id','[data-promotion-campaign]'],['unit_id','[data-promotion-unit]'],['product_id','[data-promotion-product]']].forEach(([key, selector]) => { const value = $(selector).value.trim(); if (value) query.set(key, value); });
     try { const response = await DemoApi.domainRequest(`/api/promotion?${query}`); renderDrilldown(Array.isArray(response.data?.rows) ? response.data.rows : [], level); } catch(error) { clearTable(error.message || '推广下钻加载失败'); }
   }
@@ -1134,7 +1216,7 @@
     const range = window.TmallDateRange?.getState?.() || {};
     const query = new URLSearchParams({
       start: range.startDate || `${state.period}-01`,
-      end: range.endDate || `${state.period}-31`,
+      end: range.endDate || monthEndIso(state.period),
       group_by: 'unit',
       product_id: productId(row),
     });
@@ -1449,6 +1531,8 @@
       state.breakdowns = normalizeBreakdowns(performance.data?.breakdowns || {});
       state.alerts = Array.isArray(performance.data?.alerts) ? performance.data.alerts : [];
       state.availableGrains = Array.isArray(performance.data?.available_grains) ? performance.data.available_grains : [];
+      // 后端 _summary 与行同源（绝对额求和 + 比率重算），作「全部」汇总行数据。
+      state.summary = performance.data?.summary || null;
       const grainSelect = $('[data-promotion-drill-level]');
       const drillButton = $('[data-promotion-drill-load]');
       if (drillButton && Object.keys(state.capabilities).length) drillButton.disabled = !DemoApi.can(performance, 'can_drilldown');
@@ -1470,6 +1554,7 @@
       state.rows = [];
       state.planRows = [];
       state.alerts = [];
+      state.summary = null;
       destroyChart();
       renderKpis([]);
       renderProductBoard([]);
@@ -1488,6 +1573,33 @@
   });
   $('[data-promotion-info]').addEventListener('click', (event) => openInfoDialog(event.currentTarget));
   $('[data-promotion-drill-load]')?.addEventListener('click', loadDrilldown);
+
+  // 智效引擎式控件：显示盈亏 + 汇总行作用域（全部/当前页）
+  function bindPnlControls() {
+    const toggle = $('[data-promotion-show-pnl]');
+    if (toggle) {
+      toggle.checked = state.showPnl;
+      toggle.addEventListener('change', () => {
+        state.showPnl = toggle.checked;
+        try { window.localStorage.setItem(PNL_STORAGE_KEY, toggle.checked ? '1' : '0'); } catch { /* 私有模式等存储不可用时静默 */ }
+        renderActiveTable();
+      });
+    }
+    $('[data-promotion-summary-scope]')?.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-promotion-summary-scope]');
+      if (!button) return;
+      state.summaryScope = button.dataset.promotionSummaryScope === 'page' ? 'page' : 'all';
+      document.querySelectorAll('[data-promotion-summary-scope]').forEach((item) => {
+        item.setAttribute('aria-pressed', String(item.dataset.promotionSummaryScope === state.summaryScope));
+      });
+      renderActiveTable();
+    });
+    // 初始 aria-pressed 与状态一致
+    document.querySelectorAll('[data-promotion-summary-scope]').forEach((item) => {
+      item.setAttribute('aria-pressed', String(item.dataset.promotionSummaryScope === state.summaryScope));
+    });
+  }
+  bindPnlControls();
 
   function openFieldDialog(event) {
     state.dialogTab = state.activeTab;

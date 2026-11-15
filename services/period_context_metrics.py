@@ -49,7 +49,12 @@ def _daily_scope(category_label, shop_id=None):
 
 # 源端可能整列缺失的「加总」列：SUM 结果为 NULL 表示源端没提供该字段，
 # 与「真的是 0」是两件事。这两者混在一起，缺失就会被渲染成 0（编造数据）。
-NULLABLE_SUM_KEYS = ('cart_users', 'new_buyers', 'search_visitors', 'search_buyers')
+# ad_spend：BI 对某些天整批返回 visitor/adCost 为 '--'（2026-11-03/04 实测
+#   2121 行全 NULL），若 COALESCE 成 0，页面会显示「推广花费 ¥0 / 净费比 0.00%」，
+#   读者会以为那天真的没投放。全库从未出现过「有值且合计为 0」的日子，
+#   所以 SUM=0 必然来自真实有值行为 0，缺失则必然是 NULL —— 可以安全区分。
+NULLABLE_SUM_KEYS = ('cart_users', 'new_buyers', 'search_visitors', 'search_buyers',
+                     'ad_spend')
 
 def _empty_totals():
     return {
@@ -91,7 +96,8 @@ def _monthly_fallback_totals(conn, start, end, category_label=None):
                    COALESCE(SUM(m.payment_amount), 0) AS gsv,
                    COALESCE(SUM(m.refund_amount), 0) AS refund_amount,
                    COALESCE(SUM(m.net_sales), 0) AS net_sales,
-                   COALESCE(SUM(m.ad_spend), 0) AS ad_spend,
+                   -- 与日粒度同口径：整月无花费字段时保持 NULL，不补 0。
+                   SUM(m.ad_spend) AS ad_spend,
                    SUM(m.operating_profit) AS profit,
                    COALESCE(SUM(m.visitors), 0) AS visitors,
                    0 AS paid_ipv,
@@ -116,6 +122,9 @@ def _monthly_fallback_totals(conn, start, end, category_label=None):
     totals.pop('row_count', None)
     for key, value in totals.items():
         if value is None:
+            # 与 _totals_for_range 一致：源端整列缺失的可空加总列保持 None。
+            if key in NULLABLE_SUM_KEYS:
+                continue
             totals[key] = None if key.endswith('_rate') or key.endswith('_date') else 0.0
     # 月表 profit 未回填的月份整列 0，与「真 0 利润」无法区分，按缺失处理。
     if totals.get('profit') == 0:
@@ -127,15 +136,20 @@ def _monthly_fallback_totals(conn, start, end, category_label=None):
 def _derive(totals):
     """由总量推导比率类指标；分母为 0 时返回 None（不臆造 0）。
 
-    这里只产出概览级比率。注意「费比」与「净费比」是两个口径，不要混：
-    - 费比（ad_ratio）= 推广花费 ÷ GSV
-    - 净费比（expense_ratio，见 category_analysis_service）= 推广花费 ÷ 净销售额
+    这里只产出概览级比率。费比口径已于 2026-10 全项目统一为**净费比**：
+    - 净费比（net_expense_ratio）= 推广花费 ÷ 净销售额
+    旧口径「推广花费 ÷ GSV」不再产出，避免同一页面出现两个叫「费比」的数。
+    净销售额缺失（或为 0）时一律 None，绝不退回 GSV 分母 —— 退回会让
+    「净费比」在缺数期间悄悄变成另一个指标，读者看不出来。
     """
     gsv = totals['gsv']
     net_sales = totals['net_sales']
     visitors = totals['visitors']
     buyers = totals['buyers']
     ad_spend = totals['ad_spend']
+    # ad_spend 为 None = 源端整列缺失（BI 当天没给花费口径），不是「没花钱」。
+    # 下面的派生比率必须显式挡住 None，否则 0/None 会抛 TypeError，
+    # 而「补成 0」又会渲染成「花费 ¥0、净费比 0%」这种编造值。
     paid_ipv = totals.get('paid_ipv') or 0.0
     cart_users = totals.get('cart_users')
     new_buyers = totals.get('new_buyers')
@@ -162,8 +176,11 @@ def _derive(totals):
         'product_count': totals['product_count'],
         'day_count': totals['day_count'],
         'conversion': (buyers / visitors) if visitors else None,
-        'ad_ratio': (ad_spend / gsv) if gsv else None,
-        'net_expense_ratio': (ad_spend / net_sales) if net_sales else None,
+        # 费比口径全项目统一为净费比 = 推广花费 ÷ 净销售额（2026-10 统一）。
+        # 旧键 ad_ratio（÷GSV）已删除：留着两个键，随手取一个就会拿到另一个口径。
+        # 分子缺失（源端整列 NULL）时一律 None，绝不补 0 —— 否则会出现
+        # 「花费缺失 → 净费比 0.00%」这种把缺口说成优点的假结论。
+        'net_expense_ratio': (ad_spend / net_sales) if (ad_spend is not None and net_sales) else None,
         'roi': (gsv / ad_spend) if ad_spend else None,
         'aov': (gsv / buyers) if buyers else None,
         'uv_value': (gsv / visitors) if visitors else None,
@@ -260,7 +277,9 @@ def _totals_for_range(conn, start, end, category_label=None, allow_monthly_fallb
             COALESCE(SUM(d.payment_amount), 0) AS gsv,
             COALESCE(SUM(d.refund_amount), 0) AS refund_amount,
             COALESCE(SUM(d.net_sales), 0) AS net_sales,
-            COALESCE(SUM(d.ad_spend), 0) AS ad_spend,
+            -- ad_spend 不加 COALESCE：整列 NULL（BI 当天没给流量/花费口径）必须与
+            -- 真 0 区分，否则页面会显示「推广花费 ¥0、净费比 0%」这种编造值。
+            SUM(d.ad_spend) AS ad_spend,
             COALESCE(SUM(d.operating_profit), 0) AS profit,
             COALESCE(SUM(d.ipv), 0) AS visitors,
             COALESCE(SUM(d.paid_ipv), 0) AS paid_ipv,
@@ -330,7 +349,8 @@ def _promotion_paid_cpc(conn, start, end, category_label=None):
 def _breakdown_block(conn, period, category_label=None, baselines=None):
     """返回周期内更细粒度的指标行。
 
-    月复盘拆成月内周（与 _month_bounded_weeks 同口径：W1 从 1 号到第一个周日），
+    月复盘拆成月内周（与 _month_bounded_weeks 同口径：W1 从 1 号到 8 号，
+    之后每 8 天一段），
     周复盘拆成逐日，日复盘只有一行。每行独立聚合并推导比率，
     缺天不补 0 行，只返回有数据的天/周。
 
@@ -459,7 +479,7 @@ METRIC_DEFS = [
     ('buyers', '支付买家数', 'number', False),
     ('aov', '客单价', 'money', False),
     ('ad_spend', '推广花费', 'money', False),
-    ('ad_ratio', '费比', 'percent', True),
+    ('net_expense_ratio', '净费比', 'percent', True),
     ('roi', '投产比', 'decimal', False),
     ('refund_amount', '退款金额', 'money', True),
     ('refund_ratio', '退款率', 'percent', True),
@@ -470,25 +490,37 @@ METRIC_DEFS = [
 BREAKDOWN_METRIC_KEYS = (
     'gsv', 'net_sales', 'profit', 'visitors', 'buyers', 'conversion', 'aov',
     'cart_users', 'cart_rate', 'new_buyers', 'new_buyer_share',
-    'uv_value', 'ad_spend', 'ad_ratio', 'roi', 'paid_cpc',
+    'uv_value', 'ad_spend', 'net_expense_ratio', 'roi', 'paid_cpc',
 )
 
-# 本期汇总「基础数据」列（XMind 品类汇总首表）。顺序即展示顺序。
+# 本期汇总的列（XMind 品类汇总首表）。顺序即展示顺序，且**按维度分组连续排列**：
+# 销售与利润（含推广花费/净费比）→ 基础数据。前端按 SUMMARY_BASE_GROUPS
+# 切成两张表，19 列挤在一张表里横向要滚动才能看全，分组后每张表都在一屏内。
+# 推广花费与净费比并入「销售与利润」——它回答的就是「赚的钱里多少被推广吃掉」，
+# 独立成表只剩 2 列、单看没有解释力。
+# 客单价/UV价值归「基础数据」——它们是成交额与访客的派生比值，跟访客、买家数
+# 同源，放在流量表里才能横向读「同样的访客换回多少单、多少钱」。
 # 比率类一律由聚合后的分子/分母现算，不用逐行 AVG —— 逐行平均会被缺列行
 # 拉偏，且与「先汇总再算比率」的既有口径（_derive）不一致。
 SUMMARY_BASE_COLUMNS = (
+    # —— 销售与利润：赚了多少、退了多少、推广吃掉多少 ——
     ('gsv', '成交金额', 'money'),
     ('refund_amount', '退款金额', 'money'),
     ('net_sales', '净销售额', 'money'),
-    # 段标题是「销售与利润指标」，利润与费比必须在汇总里可见，否则要往下翻
-    # 到 KPI 网格才看得到，汇总表就不自包含。
     ('profit', '利润', 'money'),
     ('refund_ratio', '退款率', 'percent'),
+    # 推广花费与净费比（=花费÷净销售额）跟利润放在同一张表：费比是利润的直接
+    # 扣减项，分开看两处都要来回对，合在一起才能一眼看出「利润被推广吃掉多少」。
+    ('ad_spend', '推广花费', 'money'),
+    ('net_expense_ratio', '净费比', 'percent'),
+    # —— 基础数据：流量、转化、单价水平 ——
     ('visitors', '访客', 'number'),
     ('buyers', '成交买家数', 'number'),
     ('new_buyers', '新买家数', 'number'),
     ('new_buyer_share', '新客占比', 'percent'),
     ('conversion', '转化率', 'percent'),
+    # 客单价 / UV价值紧跟在转化率后面：三者是同一层派生 ——
+    # 访客→买家（转化率）→ 单均金额（客单价）→ 每访客产出（UV价值）。
     ('aov', '客单价', 'money'),
     ('uv_value', 'UV价值', 'money'),
     ('cart_users', '加购人数', 'number'),
@@ -496,8 +528,21 @@ SUMMARY_BASE_COLUMNS = (
     ('search_visitors', '搜索访客数', 'number'),
     ('search_buyers', '搜索成交买家数', 'number'),
     ('search_conversion', '搜索转化率', 'percent'),
-    ('ad_spend', '推广花费', 'money'),
-    ('ad_ratio', '费比', 'percent'),
+)
+
+# 本期汇总的维度分组：(key, 标题, 列 key 列表)。
+# 只做分组元数据，不复制口径 —— 列定义仍在 SUMMARY_BASE_COLUMNS，
+# 两处各写一份迟早漂移；这里只声明「哪几列归哪张表」。
+SUMMARY_BASE_GROUPS = (
+    ('sales_profit', '销售与利润', (
+        'gsv', 'refund_amount', 'net_sales', 'profit', 'refund_ratio',
+        'ad_spend', 'net_expense_ratio',
+    )),
+    ('base', '基础数据', (
+        'visitors', 'buyers', 'new_buyers', 'new_buyer_share', 'conversion',
+        'aov', 'uv_value',
+        'cart_users', 'cart_rate', 'search_visitors', 'search_buyers', 'search_conversion',
+    )),
 )
 
 
@@ -559,7 +604,10 @@ def _summary_base(conn, start, end, category_label=None):
         'search_buyers': row['search_buyers'],
         'search_conversion': div(row['search_buyers'], row['search_visitors']),
         'ad_spend': ad_spend,
-        'ad_ratio': div(ad_spend, gsv),
+        # 净费比 = 推广花费 ÷ 净销售额（2026-10 口径统一）。
+        # 旧的「费比 = 花费 ÷ 成交金额」已从全项目移除（见 _derive 注释）：
+        # 同一个页面同时存在两个都叫「费比」的数，读者无法分辨哪个是决策依据。
+        'net_expense_ratio': div(ad_spend, row['net_sales']),
     }
     return base, int(row['sample_days'] or 0)
 
@@ -673,6 +721,11 @@ def _summary_block(conn, period, channel_totals=None, category_label=None, basel
         'base': base,
         'base_columns': [{'key': key, 'label': label, 'format': fmt}
                          for key, label, fmt in SUMMARY_BASE_COLUMNS],
+        # 维度分组：前端按此把 19 列切成「销售与利润 / 基础数据」两张表。
+        # 列元数据仍只由 base_columns 下发，这里只给 key 顺序与标题，避免两处
+        # 各存一份 label/format 而产生漂移。
+        'base_groups': [{'key': group_key, 'label': group_label, 'keys': list(keys)}
+                        for group_key, group_label, keys in SUMMARY_BASE_GROUPS],
         'base_missing': missing,
         # 同比/环比：基线原始值 + 逐列变化率 + 可比性（前端据此决定显示 -- 还是「不可比」）
         'base_prev': base_prev,

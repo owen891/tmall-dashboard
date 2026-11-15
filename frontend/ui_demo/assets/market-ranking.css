@@ -1,4 +1,8 @@
 /* Desktop density pass for market ranking and keyword evidence. */
+/* 趋势节点两张 4 列小表（起势词/退势词）在半宽网格里：全局 .ui-data-table 的
+   min-width:780px 会让表格宽过容器，增速列被外层滚动容器裁掉（实测 +280% 只剩 +280…）。
+   4 列小表按容器宽度自适应即可，覆盖掉全局最小宽。 */
+body[data-page="market-ranking"] .market-keyword-grid .ui-data-table { min-width: 0; }
 .market-list-toolbar { display:flex; align-items:center; justify-content:space-between; gap:10px; color: var(--text-secondary); font-size:var(--font-size-meta); margin-bottom:10px; }
 .market-list-toolbar .select { min-width:120px; }
 .market-mode-tabs { display:flex; flex-wrap:wrap; gap:3px; padding:2px; border:1px solid var(--border-default); border-radius:5px; background:var(--surface-muted); }

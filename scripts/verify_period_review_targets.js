@@ -69,8 +69,8 @@ async function readTargetRows(page) {
 }
 
 (async () => {
-  const { chromium } = require('playwright');
-  const browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  const { launchLocalBrowser } = require('./lib/local-browser.cjs');
+  const browser = await launchLocalBrowser({ executablePath: CHROME });
   const page = await browser.newPage({ viewport: { width: 1680, height: 1400 } });
   page.on('pageerror', (err) => console.log('PAGE-EXCEPTION ' + err.message));
 

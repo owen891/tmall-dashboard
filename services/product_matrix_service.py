@@ -1,12 +1,15 @@
-"""货品矩阵地图（对齐 XMind「货品-品类 / 产品分层」，2026-10-02 用户拍板口径）。
+"""货品矩阵地图（对齐 XMind「货品-品类 / 产品分层」，2026-10-02 用户拍板口径，
+2026-10-28 分母改净销售额）。
 
-三分法全自动推断，判定条件（费比口径 = 推广花费 ÷ GSV，用户拍板；与
-problem_items 的 30% 阈值同源，勿与净费比混）：
-- 引流款：本期有推广花费 且 费比 ≥ 30%（付费主投，费比控制在 30%+）；
-- 利润款：经营利润 > 0 且 费比 < 10%（低价扫流，费比 10% 内）；
+三分法全自动推断，判定条件（净费比 = 推广花费 ÷ 净销售额，全项目统一口径）：
+- 引流款：本期有推广花费 且 净费比 ≥ 30%（付费主投，费比控制在 30%+）；
+- 利润款：经营利润 > 0 且 净费比 < 10%（低价扫流，费比 10% 内）；
 - 动销款：本期有动销（GSV>0）且 无推广花费（不推广）；
 - 亏损观察：经营利润 < 0（不论花费，优先排查）；
 - 未分层：其余（无动销无花费的新品/在架等）。
+
+分母由 GSV 换成净销售额后，同一商品净费比更大（净销售额 < GSV），
+分层结果整体上移——这是口径变更的直接结果，30%/10% 阈值沿用原标定值。
 
 分层结果写回 products.tier（用户拍板：写回），但只写分层标签，
 不覆盖人工已设置的值——人工分层优先，算法只填空与更新算法自填的行。
@@ -16,11 +19,14 @@ from datetime import date, timedelta
 
 from db import get_shop_id
 from services.tier_source import TIER_SOURCE_MATRIX as TIER_SOURCE_TAG
-from services.tier_source import is_tier_locked
+from services.tier_source import TIER_SOURCE_XMIND, is_tier_locked
 
 # tier 写回来源标记：非算法来源的既有值（人工或其他系统）不覆盖。
 # 常量定义统一放在 services/tier_source.py，避免两套算法各自维护一份标记集合。
 # 写回仅针对算法可判定的标签；「未分层」不写（留空保持可推断态）。
+# 2026-10-28 起「写回 products.tier」的入口已切到 XMind 六档口径
+# （services/product_tier_service.apply_tier_writeback），本模块的 `_classify`
+# 只服务矩阵地图散点的角色展示，不再往库里写档位。
 TIER_WRITABLE_LABELS = ('引流款', '利润款', '动销款')
 
 HIGH_EXPENSE_RATIO = 0.30   # 引流款费比下限（XMind：费比控制在 30%+）
@@ -57,8 +63,10 @@ def _period_range(month_key):
 
 
 def _classify(row):
-    spend, gsv, profit = row['ad_spend'], row['gsv'], row['operating_profit']
-    ad_ratio = (float(spend) / float(gsv)) if spend not in (None, 0) and gsv not in (None, 0) else None
+    spend, net_sales, gsv, profit = row['ad_spend'], row['net_sales'], row['gsv'], row['operating_profit']
+    # 净费比 = 推广花费 ÷ 净销售额（用户 2026-10-28：全项目费比字段统一改净费比）。
+    # 分母从 GSV 换成净销售额后同一商品比值变大，30%/10% 阈值沿用原标定值不动。
+    ad_ratio = (float(spend) / float(net_sales)) if spend not in (None, 0) and net_sales not in (None, 0) else None
     loss = profit is not None and float(profit) < 0
     # 分层先按推广角色判（引流/利润/动销是策略定位，与盈亏正交），
     # 亏损不吞掉分层——主力款亏损仍应显示其角色，亏损以 flags.loss 另行标注。
@@ -120,7 +128,8 @@ def product_matrix(conn, period=None, category_label=None, compare_month=None, s
         spend = float(row['ad_spend'] or 0)
         profit = row['operating_profit']
         label, ad_ratio = _classify({
-            'ad_spend': spend, 'gsv': gsv, 'operating_profit': profit,
+            'ad_spend': spend, 'net_sales': float(row['net_sales'] or 0), 'gsv': gsv,
+            'operating_profit': profit,
         })
         items.append({
             'product_id': row['product_id'],
@@ -130,7 +139,7 @@ def product_matrix(conn, period=None, category_label=None, compare_month=None, s
             'net_sales': round(float(row['net_sales'] or 0), 2),
             'visitors': int(row['visitors'] or 0),
             'ad_spend': round(spend, 2),
-            'ad_ratio': (round(ad_ratio, 6) if ad_ratio is not None else None),
+            'net_expense_ratio': (round(ad_ratio, 6) if ad_ratio is not None else None),
             'loss': bool(profit is not None and float(profit) < 0),
             'operating_profit': (round(float(profit), 2) if profit is not None else None),
             'profit_rate': (round(float(profit) / gsv, 6) if profit is not None and gsv else None),
@@ -155,15 +164,15 @@ def product_matrix(conn, period=None, category_label=None, compare_month=None, s
     total_visitors = sum(entry['visitors'] for entry in stats.values())
     stats_list = []
     for entry in stats.values():
-        spend_ratios = [item['ad_ratio'] for item in items
-                        if item['segment'] == entry['segment'] and item['ad_ratio'] is not None]
+        spend_ratios = [item['net_expense_ratio'] for item in items
+                        if item['segment'] == entry['segment'] and item['net_expense_ratio'] is not None]
         stats_list.append({
             **entry,
             'net_sales': round(entry['net_sales'], 2),
             'ad_spend': round(entry['ad_spend'], 2),
             'net_sales_share': (round(entry['net_sales'] / total_net, 6) if total_net else None),
             'visitors_share': (round(entry['visitors'] / total_visitors, 6) if total_visitors else None),
-            'avg_ad_ratio': (round(sum(spend_ratios) / len(spend_ratios), 4) if spend_ratios else None),
+            'avg_net_expense_ratio': (round(sum(spend_ratios) / len(spend_ratios), 4) if spend_ratios else None),
         })
     order = {'引流款': 0, '利润款': 1, '动销款': 2, '亏损观察': 3, '未分层': 4}
     stats_list.sort(key=lambda entry: order.get(entry['segment'], 9))
@@ -184,10 +193,10 @@ def product_matrix(conn, period=None, category_label=None, compare_month=None, s
         'month': month_key,
         'period': {'start': start, 'end': end},
         'caliber': {
-            'ad_ratio': '推广花费 ÷ GSV',
+            'net_expense_ratio': '推广花费 ÷ 净销售额',
             'rules': [
-                {'segment': '引流款', 'rule': '本期有推广花费 且 费比≥30%（付费主投）'},
-                {'segment': '利润款', 'rule': '经营利润>0 且 费比<10%（低价扫流）'},
+                {'segment': '引流款', 'rule': '本期有推广花费 且 净费比≥30%（付费主投）'},
+                {'segment': '利润款', 'rule': '经营利润>0 且 净费比<10%（低价扫流）'},
                 {'segment': '动销款', 'rule': '本期有动销（GSV>0）且 无推广花费（不推广）'},
                 {'segment': '亏损观察', 'rule': '经营利润<0 且不满足上述角色（优先排查）'},
                 {'note': '亏损与角色正交：引流/利润/动销款中亏损的商品带 loss 标志，不改变分层'},

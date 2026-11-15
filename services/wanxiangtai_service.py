@@ -112,7 +112,7 @@ class WanxiangtaiService:
         data = payload.get('data') or {}
         rows = data.get('list') or []
 
-        result = {'facts': [], 'creatives': [], 'campaign_items': []}
+        result = {'facts': [], 'creatives': [], 'campaign_items': [], 'leads': []}
         for idx, row in enumerate(rows):
             try:
                 if report_type == 'creative':
@@ -132,6 +132,14 @@ class WanxiangtaiService:
                 )
                 if fact:
                     result['facts'].append(fact)
+                if report_type == 'item_promotion':
+                    # 「引导访问潜客」只有 item_promotion 报表带，且粒度是
+                    # 商品×日，与 promotion_daily_facts 的计划/渠道维度不同，
+                    # 必须落独立表（见 _row_to_lead 注释）。
+                    lead = WanxiangtaiService._row_to_lead(
+                        row, split_type, start_date, end_date, idx)
+                    if lead:
+                        result['leads'].append(lead)
                 if report_type == 'campaign':
                     result['campaign_items'].extend(
                         WanxiangtaiService._campaign_row_to_items(row, fact))
@@ -290,6 +298,53 @@ class WanxiangtaiService:
             'cart_adds': cart_adds,
             'cart_cost': cart_cost,
             'new_buyers': new_buyers,
+        }
+
+    @staticmethod
+    def _row_to_lead(row: dict, split_type: str, start_date: str,
+                     end_date: str, row_index: int) -> dict | None:
+        """将 item_promotion 报表行转换为 promotion_lead_daily 行（商品×日）。
+
+        为什么单独落表：「引导访问潜客占比」= inshopPotentialUv ÷ inshopUv，
+        源字段只在 item_promotion 报表出现，粒度为**商品×日**，而
+        promotion_daily_facts 的商品行是渠道维度。混进主事实表会与计划/渠道行
+        重复计数，也会让主表主键维度表达不出来，所以保持独立表。
+
+        窗口与去重：主键 (shop_id, date, product_id)，按天 upsert。区间聚合时
+        比率必须 SUM(分子)/SUM(分母) 重算，不能对日比率取平均（见
+        services/lead_item_metrics_enrichment.py 的口径说明）。
+        """
+        product_id = str(row.get('promotionId') or row.get('itemId')
+                         or row.get('product_id') or '')
+        if not product_id:
+            return None
+        fact_date = WanxiangtaiService._extract_date(
+            row, split_type, start_date, end_date, row_index)
+        if not fact_date:
+            return None
+        inshop_uv = WanxiangtaiService._to_int(row.get('inshopUv'))
+        potential_uv = WanxiangtaiService._to_int(row.get('inshopPotentialUv'))
+        rate = WanxiangtaiService._to_float(row.get('inshopPotentialUvRate'))
+        # 三个字段都没值 → 该行根本不带潜客口径，不写空行污染表。
+        if inshop_uv is None and potential_uv is None and rate is None:
+            return None
+        # 平台口径核对：占比应恒等于 分子/分母（实测 714/714 一致）。两者都有值时
+        # 一律用重算值，避免个别行的平台字段与分子分母打架后口径漂移。
+        if potential_uv is not None and inshop_uv:
+            rate = potential_uv / inshop_uv
+        return {
+            'date': fact_date,
+            'product_id': product_id,
+            'inshop_uv': inshop_uv,
+            'potential_uv': potential_uv,
+            'potential_uv_rate': rate,
+            'ad_spend': WanxiangtaiService._to_float(row.get('charge')),
+            'ad_pv': WanxiangtaiService._to_int(
+                row.get('adPv') if row.get('adPv') is not None else row.get('impressions')),
+            'clicks': WanxiangtaiService._to_int(row.get('click')),
+            'payment_amount': WanxiangtaiService._to_float(row.get('alipayInshopAmt')),
+            'payment_orders': WanxiangtaiService._to_int(row.get('alipayInshopNum')),
+            'cart_adds': WanxiangtaiService._to_int(row.get('cartInshopNum')),
         }
 
     @staticmethod

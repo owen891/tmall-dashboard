@@ -9,10 +9,17 @@
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const state = { rows: [], totals: null, launches: [], launchesExpanded: false, window: null, structureProduct: null, structureChart: null, creativeRequest: 0, creativeSort: { key: 'clicks', direction: 'desc' } };
 
+  // `YYYY-MM` 的真实月末（28~31）。写死 -31 在 30 天月是无效日期，后端 422。
+  function monthEndIso(period) {
+    const [year, month] = String(period || '').split('-').map(Number);
+    if (!year || !month || month < 1 || month > 12) return new Date().toISOString().slice(0, 10);
+    return `${period}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
+  }
+
   function range() {
     const current = window.TmallDateRange?.getState?.() || {};
     const period = current.endDate || current.startDate || new Date().toISOString().slice(0, 10);
-    return { start: current.startDate || `${String(period).slice(0, 7)}-01`, end: current.endDate || `${String(period).slice(0, 7)}-31` };
+    return { start: current.startDate || `${String(period).slice(0, 7)}-01`, end: current.endDate || monthEndIso(String(period).slice(0, 7)) };
   }
   function exportCsv(filename, headers, rows) {
     const cell = (value) => { const text = value == null ? '' : String(value); return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text; };

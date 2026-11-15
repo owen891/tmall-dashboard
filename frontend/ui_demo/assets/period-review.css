@@ -944,6 +944,18 @@
   font-weight: 500;
 }
 
+/* 同比下滑榜「下滑原因」列：一句话说明哪个指标跌了多少、少卖多少钱。
+   长句必须允许折行，且给一个合理的最小宽度，否则会把整张榜撑到横向滚动。 */
+.pr-table__reason {
+  min-width: 260px;
+  max-width: 360px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary, var(--text-muted));
+}
+
 .pr-kpi-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
@@ -1228,7 +1240,13 @@
   font-style: italic;
 }
 
-/* 本期汇总（基础数据/广告汇总/流量汇总）：三张紧凑子表，先整体后拆解。 */
+/* 本期汇总（销售与利润/基础数据/广告/推广渠道）：紧凑子表，先整体后拆解。 */
+.pr-summary__section {
+  /* 汇总表按维度拆开后每张仍可能比容器宽（基础数据 10 列），
+     横向滚动收在各自 section 内，不把整页撑出滚动条。 */
+  overflow-x: auto;
+}
+
 .pr-summary__section + .pr-summary__section {
   margin-top: 12px;
 }
@@ -1240,11 +1258,57 @@
   color: var(--text-secondary);
 }
 
-/* 基础数据列多（16 列），压缩单元格内边距，避免横向滚动条过早出现。 */
-.pr-summary-table th,
-.pr-summary-table td {
-  padding: 6px 8px;
+/* 汇总表按维度拆开渲染（销售与利润 9 列 / 基础数据 11 列），
+   两张都是 10 列左右的宽表，必须整张收进容器，不允许横向拖动。
+   下面的规则统一带 `html body[data-page]:not([data-page="overview"])` 前缀
+   （0,3,3），才压得住 macos-content.css 里同构前缀的
+   `:where(.ui-data-table…) td { height:40px; padding:0 var(--space-3) }`（0,2,3）——
+   裸 `.pr-summary-table td`（0,1,1）会被它盖掉，只保留 padding 0 12px 的宽间距。 */
+html body[data-page]:not([data-page="overview"]) .pr-summary-table th,
+html body[data-page]:not([data-page="overview"]) .pr-summary-table td {
+  height: auto;
+  padding: 4px 5px;
+  font-size: 12px;
+  line-height: 1.3;
   white-space: nowrap;
+}
+
+/* 定宽表格布局：把列宽按内容比例压到容器宽度内，
+   11 列也不再撑出横向滚动条。 */
+html body[data-page]:not([data-page="overview"]) .pr-summary-table {
+  font-size: 12px;
+  table-layout: fixed;
+}
+
+html body[data-page]:not([data-page="overview"]) .pr-summary-table th {
+  font-size: 11px;
+}
+
+html body[data-page]:not([data-page="overview"]) .pr-summary-table td.num {
+  font-size: 12px;
+}
+
+.pr-summary-table .pr-cell-delta {
+  font-size: 10px;
+}
+
+.pr-summary-table .pr-cell-delta__tag {
+  margin-right: 2px;
+}
+
+/* 首列（口径 / 渠道名）允许折行、给固定宽度，把余下宽度让给 10 个指标列；
+   表头也允许折行（「搜索成交买家数」这类长标签占两行）。
+   数值单元格仍 nowrap，数字不会被折断。 */
+html body[data-page]:not([data-page="overview"]) .pr-summary-table th:first-child,
+html body[data-page]:not([data-page="overview"]) .pr-summary-table td:first-child {
+  width: 92px;
+  white-space: normal;
+}
+
+html body[data-page]:not([data-page="overview"]) .pr-summary-table th {
+  white-space: normal;
+  line-height: 1.35;
+  vertical-align: bottom;
 }
 
 /* 广告汇总的「合计（账单口径）」行：与上方渠道行/未归因行区隔开，强调这是总账。 */
@@ -1372,6 +1436,48 @@
 }
 
 .pr-table tr:last-child td { border-bottom: 0; }
+
+/* 货品榜单单元格的环比/同比小字：与「本期汇总」表同构（值在上、变化率在下），
+   只是字号更小——榜单一行有 10+ 列，小字必须比主值弱一档才不抢读数。
+   纵向排列而不是并排：单个单元格可用宽度只有 ~90px，环比 + 同比并排会折行。 */
+.pr-table--products .pr-cell-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0;
+  line-height: 1.25;
+}
+
+.pr-table--products .pr-cell-stack .pr-cell-value {
+  white-space: nowrap;
+}
+
+.pr-table--products .pr-cell-deltas {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-wrap: nowrap;
+  gap: 0;
+}
+
+.pr-table--products .pr-cell-delta {
+  font-size: 10px;
+  font-weight: 400;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.pr-table--products .pr-cell-delta__tag {
+  margin-right: 2px;
+  opacity: 0.7;
+}
+
+/* 数据条单元格里的两行内容：条形改铺满整格做背景，内容纵向居中。 */
+.pr-table td.pr-table__bar-cell .pr-table__bar-value {
+  display: block;
+  position: relative;
+  z-index: 1;
+}
 
 .pr-table__action { white-space: nowrap; }
 .ui-button--compact { min-height: 28px; padding: 4px 8px; font-size: 12px; }
@@ -2353,11 +2459,38 @@ body[data-page="period-review"] .demo-topbar__filters {
   gap: 6px;
 }
 
+/* 汇总表定宽后每列约 93px，环比 + 同比并排放不下（54+53+6 > 83），
+   只会「有的格折行、有的格不折」，行高一格一个样。
+   统一改成纵向排列：环比一行、同比一行，所有单元格同构。 */
+.pr-summary-table .pr-cell-deltas {
+  flex-direction: column;
+  align-items: flex-end;
+  flex-wrap: nowrap;
+  gap: 0;
+}
+
+.pr-summary-table .pr-cell-stack {
+  gap: 0;
+}
+
 .pr-cell-delta {
   font-size: 11px;
   font-weight: 500;
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+/* 变化率前缀：同一格可能只有一个基线（另一基线缺数整行消失），用文字标出
+   「环比/同比/对比」，不靠上下位置推断。 */
+.pr-cell-delta__tag {
+  margin-right: 3px;
+  font-weight: 400;
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+.pr-cell-delta__tag + span {
+  font-variant-numeric: tabular-nums;
 }
 
 .pr-cell-delta.is-up {

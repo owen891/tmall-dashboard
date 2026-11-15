@@ -15,6 +15,7 @@ import time
 from db import get_db, get_db_path, init_db
 from api.imports_api import imports_bp
 from api.overview_api import overview_bp
+from api.landing_api import landing_bp
 from api.category_analysis_api import category_analysis_bp
 from api.goals_api import goals_bp
 from api.actions_api import actions_bp
@@ -28,6 +29,7 @@ from api.period_reviews_api import period_reviews_bp
 from api.product_detail_api import product_detail_bp
 from api.product_overview_api import product_overview_bp
 from api.product_identity_api import product_identity_bp
+from api.product_attributes_api import product_attributes_bp
 from api.status_api import status_bp
 from api.tool_api import tool_bp
 from api.alert_rules_api import alert_rules_bp
@@ -36,8 +38,10 @@ from api.page_capabilities_api import page_capabilities_bp
 from api.catalog_mutations_api import catalog_mutations_bp
 from api.overview_events_api import overview_events_bp
 from api.schedules_api import schedules_bp
+from api.core_tracking_api import core_tracking_bp
 from api.import_scans_api import import_scans_bp
 from api.sycm_api import sycm_bp
+from api.new_item_api import new_item_bp
 from api.collect_api import collect_bp
 from api.data_integration_api import data_integration_bp
 from api.alerts_api import alerts_bp
@@ -181,6 +185,7 @@ def create_app(config=None):
     app.register_blueprint(status_bp)
     app.register_blueprint(imports_bp)
     app.register_blueprint(overview_bp)
+    app.register_blueprint(landing_bp)
     app.register_blueprint(category_analysis_bp)
     app.register_blueprint(goals_bp)
     app.register_blueprint(actions_bp)
@@ -195,6 +200,7 @@ def create_app(config=None):
     app.register_blueprint(product_detail_bp)
     app.register_blueprint(product_overview_bp)
     app.register_blueprint(product_identity_bp)
+    app.register_blueprint(product_attributes_bp)
     app.register_blueprint(tool_bp)
     app.register_blueprint(alert_rules_bp)
     app.register_blueprint(data_capabilities_bp)
@@ -202,8 +208,10 @@ def create_app(config=None):
     app.register_blueprint(catalog_mutations_bp)
     app.register_blueprint(overview_events_bp)
     app.register_blueprint(schedules_bp)
+    app.register_blueprint(core_tracking_bp)
     app.register_blueprint(import_scans_bp)
     app.register_blueprint(sycm_bp)
+    app.register_blueprint(new_item_bp)
     app.register_blueprint(collect_bp)
     app.register_blueprint(data_integration_bp)
     app.register_blueprint(alerts_bp)

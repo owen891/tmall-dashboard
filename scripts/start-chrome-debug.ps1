@@ -14,13 +14,22 @@ try {
         exit 21
     }
 }
+# 自动化窗口落在副显示器，主屏留给操作者（探测失败则回落默认尺寸）。
+$windowArgs = @('--window-size=1440,1000')
+try {
+    $layoutJson = & $python (Join-Path $projectRoot 'collectors/display_layout.py') --json 2>$null
+    $layout = ($layoutJson -join "`n") | ConvertFrom-Json -ErrorAction Stop
+    if ($layout.window_args -and $layout.window_args.Count -gt 0) { $windowArgs = @($layout.window_args) }
+} catch {
+    Write-Host "自动化窗口落位探测失败，使用默认尺寸: $($_.Exception.Message)"
+}
 $chromeArgs = @(
     "--remote-debugging-address=$($browser.host)",
     "--remote-debugging-port=$($browser.port)",
     "--remote-allow-origins=http://$($browser.host):$($browser.port)",
     "--user-data-dir=`"$($browser.user_data_dir)`"",
-    '--no-first-run', '--no-default-browser-check', '--window-size=1440,1000'
-)
+    '--no-first-run', '--no-default-browser-check'
+) + $windowArgs
 if ($Headless) { $chromeArgs += '--headless=new' }
 Start-Process -FilePath $browser.executable -ArgumentList $chromeArgs -WindowStyle Hidden
 for ($i = 0; $i -lt 30; $i++) {

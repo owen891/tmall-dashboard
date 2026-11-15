@@ -168,13 +168,23 @@ def prune_verified_backups(backup_dir, keep_newest=DEFAULT_KEEP_NEWEST,
     source paths partition the managed set. A mixed directory without explicit
     source selection fails closed. Unknown/other-source files are not deleted.
     Legacy C1-C6 prune_backups stays available as a separate low-level primitive.
+
+    Legacy sidecars (manifest version 1, written before 2026-10-28) carry the
+    per-value profile. Re-deriving it needs a full-table Python hash plus
+    ``PRAGMA integrity_check``, which never completed on the 22GB production
+    database, so a file above ``FULL_PROFILE_MAX_BYTES`` is re-verified through
+    the structural profile and listed in ``legacy_structural_reverified``. Below
+    the threshold the strict profile is kept: the structural profile cannot see a
+    same-row-count text change, and small backups must not lose that guarantee.
     """
     import json
     import sqlite3
     try:
-        from scripts.sqlite_snapshot import sha256, sidecar_path, verify_manifest
+        from scripts.sqlite_snapshot import (FULL_PROFILE_MAX_BYTES, sha256, sidecar_path,
+                                             verify_manifest, verify_structural)
     except ImportError:
-        from sqlite_snapshot import sha256, sidecar_path, verify_manifest
+        from sqlite_snapshot import (FULL_PROFILE_MAX_BYTES, sha256, sidecar_path,
+                                     verify_manifest, verify_structural)
     directory = Path(backup_dir).resolve()
     report = report if report is not None else {}
     warnings = []
@@ -183,6 +193,7 @@ def prune_verified_backups(backup_dir, keep_newest=DEFAULT_KEEP_NEWEST,
     groups = {}
     evidence = {}
     all_source_paths = set()
+    legacy_reverified = []
     if not directory.is_dir():
         return []
     for sidecar in directory.glob('*.db.manifest.json'):
@@ -203,15 +214,37 @@ def prune_verified_backups(backup_dir, keep_newest=DEFAULT_KEEP_NEWEST,
                 continue  # other source: no counting, inspection or deletion
             if _size(Path(str(path) + '-wal')) > 0:
                 raise ValueError('active WAL is not a closed backup')
-            if (record.get('ok') is not True or record.get('integrity') != 'ok'
-                    or record.get('manifest', {}).get('version') != 1
+            manifest = record.get('manifest', {})
+            version = manifest.get('version')
+            # version 1 = per-value sha256 profile, version 2 = structural profile.
+            # Both are re-derived from the copied bytes; the sidecar is never
+            # trusted on its own.
+            if (record.get('ok') is not True
+                    or record.get('integrity') not in ('ok', 'structural')
+                    or version not in (1, 2)
                     or record.get('destination') != str(path.resolve())
                     or record.get('destination_sha256') != sha256(path)):
                 raise ValueError('verification evidence mismatch')
-            # Never trust self-asserted integrity or a hash of non-SQLite bytes.
             # Default validation covers every actual table, not a projection
             # supplied by a forged/accidentally truncated manifest.
-            verify_manifest(path, record['manifest'])
+            #
+            # Version 1 sidecars (written before 2026-10-28) carry the per-value
+            # profile, which is the strictest evidence available. Re-deriving it
+            # costs a full-table Python hash of the 22GB database (measured: never
+            # completed) plus PRAGMA integrity_check (>7 minutes), so above the
+            # profile threshold a legacy generation can never be admitted inside a
+            # task budget. Below it, keep the strict profile: structural evidence
+            # cannot see a same-row-count text change, and small backups must not
+            # quietly lose that guarantee.
+            if version == 1:
+                downgrade_legacy = _size(path) > FULL_PROFILE_MAX_BYTES
+                if downgrade_legacy:
+                    verify_structural(path, manifest)
+                    legacy_reverified.append(str(path))
+                else:
+                    verify_manifest(path, manifest)
+            else:
+                verify_structural(path, manifest)
             groups.setdefault(origin, []).append(path)
             evidence[path] = {'db_sha256': record['destination_sha256'],
                               'sidecar_sha256': sha256(sidecar)}
@@ -254,7 +287,8 @@ def prune_verified_backups(backup_dir, keep_newest=DEFAULT_KEEP_NEWEST,
                    'minimum_generations': 3, 'keep_newest': keep,
                    'total_bytes': total, 'capacity_scope': 'directory',
                    'max_total_bytes': max_total_bytes,
-                   'over_capacity': total > max_total_bytes})
+                   'over_capacity': total > max_total_bytes,
+                   'legacy_structural_reverified': sorted(legacy_reverified)})
     if total > max_total_bytes:
         warnings.append(f'BACKUP_CAPACITY_CONFLICT: {total} > {max_total_bytes}; protected generations retained')
     if report['verified_generations'] < 3:

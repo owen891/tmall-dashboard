@@ -26,10 +26,15 @@
 
 MANUAL_TIER_SOURCE = 'manual'
 
-#: 算法自己写入档位时使用的来源标记。只有这两个值允许被算法改写。
+#: 算法自己写入档位时使用的来源标记。只有这些值允许被算法改写。
+#: ``xmind-auto`` = 2026-10-28 用户定案的 XMind 六档口径（``services/product_tier_service.py``），
+#: 已取代 ``matrix-auto``（净费比三分法）与 ``five-dim-auto``（五维四分位法）两个旧算法。
 TIER_SOURCE_MATRIX = 'matrix-auto'
 TIER_SOURCE_FIVE_DIM = 'five-dim-auto'
-ALGORITHM_TIER_SOURCES = frozenset({TIER_SOURCE_MATRIX, TIER_SOURCE_FIVE_DIM})
+TIER_SOURCE_XMIND = 'xmind-auto'
+ALGORITHM_TIER_SOURCES = frozenset({
+    TIER_SOURCE_MATRIX, TIER_SOURCE_FIVE_DIM, TIER_SOURCE_XMIND,
+})
 
 
 def _blank(value):

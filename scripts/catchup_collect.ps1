@@ -120,7 +120,52 @@ try {
 }
 
 $env:TMALL_COLLECT_PYTHON = $python
-$env:TMALL_CDP_PORT = if ($env:TMALL_CDP_PORT) { $env:TMALL_CDP_PORT } else { '9223' }
+# 端口由 browser_runtime 裁决（ego 每次重启都换端口）。补采不负责拉起浏览器：
+# 拉不起来就按原逻辑报「CDP 不通，跳过补采」。
+if (-not $env:TMALL_CDP_PORT) {
+    $endpoint = Resolve-CollectorEndpoint -ProjectRoot $ProjectRoot -PythonPath $python
+    if ($endpoint.ok -eq $true -and $endpoint.port) {
+        $env:TMALL_CDP_PORT = [string]$endpoint.port
+        Write-Log "CDP 端点: $($env:TMALL_CDP_PORT)（backend=$($endpoint.backend)）"
+    } else {
+        Write-Log "采集浏览器端点不可用: $($endpoint.code)" 'WARN'
+    }
+}
+
+# ---------- 1.5 采集浏览器跨项目互斥 ----------
+# 这台机器只有一个采集浏览器 profile / 一个 CDP 端口，四个项目共用。补采同样
+# 要驱动它，所以必须和内层 run_daily_collect.ps1 用同一把机器级租约——否则
+# 补采会和别的项目的采集撞车，互相抢标签页、互相顶掉登录态。
+$leaseToken = ''
+$leaseWaitSeconds = if ($env:TMALL_BROWSER_LEASE_WAIT) { [int]$env:TMALL_BROWSER_LEASE_WAIT } else { 900 }
+try {
+    . (Join-Path $PSScriptRoot 'browser_lease.ps1')
+    $lease = Enter-BrowserLease -Python $python -ProjectRoot $ProjectRoot `
+        -Owner 'tmall-dashboard:catchup' -Purpose 'catchup' `
+        -TtlSeconds 7200 -WaitSeconds $leaseWaitSeconds `
+        -Log { param($m, $l = 'INFO') Write-Log $m $l }
+    if ($lease.Ok) {
+        $leaseToken = $lease.Token
+        # 透传给 run_daily_collect.ps1：它看到 token 就不再重复抢租约
+        $env:TMALL_BROWSER_LEASE_TOKEN = $leaseToken
+    } else {
+        Write-Log "采集浏览器被其它项目占用（$($lease.Code)），本次让行，不补采。" 'WARN'
+        Write-Log '=== 补采兜底结束（浏览器租约被占用） ==='
+        exit 0
+    }
+} catch {
+    Write-Log "浏览器租约不可用，按无租约继续: $($_.Exception.Message)" 'WARN'
+}
+
+function Exit-WithLease {
+    param([int]$Code)
+    if ($leaseToken) {
+        try { Exit-BrowserLease -Python $python -ProjectRoot $ProjectRoot -Token $leaseToken | Out-Null } catch {}
+        $script:leaseToken = ''
+        $env:TMALL_BROWSER_LEASE_TOKEN = ''
+    }
+    exit $Code
+}
 
 # ---------- 2. 目标日期 ----------
 if (-not $Date) {
@@ -139,12 +184,12 @@ try {
     $gap = $gapText | ConvertFrom-Json
 } catch {
     Write-Log "缺口检查结果不是合法 JSON，终止: $($_.Exception.Message)" 'ERROR'
-    exit 1
+    Exit-WithLease 1
 }
 
 if (-not $gap.ok) {
     Write-Log "缺口检查失败: $($gap.error)" 'ERROR'
-    exit 1
+    Exit-WithLease 1
 }
 
 $missing = @($gap.missing_sources)
@@ -157,13 +202,13 @@ Write-Log ("需重跑汇总: " + $(if ($gap.aggregate_needed) { '是' } else { '
 if ($missing.Count -eq 0 -and -not $gap.aggregate_needed) {
     Write-Log "$Date 数据已齐全，无需补采。"
     Write-Log '=== 补采兜底结束（无需动作） ==='
-    exit 0
+    Exit-WithLease 0
 }
 
 if ($DryRun) {
     Write-Log ("DryRun：将补采 [" + ($missing -join ', ') + "]，汇总=" + $gap.aggregate_needed)
     Write-Log '=== 补采兜底结束（DryRun） ==='
-    exit 0
+    Exit-WithLease 0
 }
 
 # ---------- 4. 补采缺失来源 ----------
@@ -182,7 +227,7 @@ if ($missing.Count -gt 0) {
     if (-not $cdpOk) {
         Write-Log "CDP $($env:TMALL_CDP_PORT) 不通，跳过补采（浏览器未就绪）" 'ERROR'
         Write-Log '=== 补采兜底结束（浏览器未就绪） ==='
-        exit 21
+        Exit-WithLease 21
     }
 
     $sourcesLiteral = "@('" + ($missing -join "','") + "')"
@@ -251,7 +296,7 @@ if ($afterAggregateNeeded) {
 Write-Log '=== 补采兜底结束 ==='
 # 退出码优先级：块级失败（浏览器未就绪 21 等）已提前 return；
 # 这里先传播采集失败，再传播汇总失败，最后按复核结果兜底 —— 三者任一没做成都不能报成功。
-if ($collectExit -ne 0) { exit $collectExit }
-if ($aggExit -ne 0) { exit $aggExit }
-if ($remaining.Count -gt 0 -or $afterAggregateNeeded) { exit 1 }
-exit 0
+if ($collectExit -ne 0) { Exit-WithLease $collectExit }
+if ($aggExit -ne 0) { Exit-WithLease $aggExit }
+if ($remaining.Count -gt 0 -or $afterAggregateNeeded) { Exit-WithLease 1 }
+Exit-WithLease 0

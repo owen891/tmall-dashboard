@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>竞店新品</title>
+<link rel="stylesheet" href="../assets/tokens.css?v=20261003a">
+<link rel="stylesheet" href="../assets/shell.css?v=20261001j">
+<link rel="stylesheet" href="../assets/components.css?v=20261001j">
+<link rel="stylesheet" href="../assets/themes/product-domain.css?v=20261001j">
+<link rel="stylesheet" href="../assets/themes/promotion-domain.css?v=20261001j">
+<link rel="stylesheet" href="../assets/themes/overview-domain.css?v=20261001j">
+<link rel="stylesheet" href="../assets/themes/lifecycle-domain.css?v=20261001j">
+<link rel="stylesheet" href="../assets/themes/settings-domain.css?v=20261001j">
+<link rel="stylesheet" href="../assets/themes/macos-content.css?v=20261018-regular-titles">
+<link rel="stylesheet" href="../assets/rival-new.css?v=20261101d">
+<script src="../assets/lucide-custom.min.js?v=20261001j"></script>
+<script src="../assets/echarts-custom.min.js?v=20261001j"></script>
+</head>
+<body data-page="rival-new">
+<div class="demo-app">
+  <aside class="demo-sidebar" data-shell-sidebar></aside>
+  <div class="demo-main">
+    <header class="demo-topbar" data-shell-header></header>
+    <main class="demo-page">
+
+      <!-- 页头由 TmallUI.pageHeader 构建（设计系统门禁 R5：复合组件不得手写）-->
+      <div data-rival-new-header></div>
+
+      <!-- 指标卡 -->
+      <div data-rival-new-metrics></div>
+
+      <!-- 信号摘要条 + 口径说明 -->
+      <section class="rival-new-signals" aria-label="新品信号摘要" data-rival-new-signals></section>
+
+      <!-- 工作台：左筛选 / 右商品流 -->
+      <div class="rival-new-workspace">
+        <aside data-rival-new-filters></aside>
+        <section data-rival-new-feed></section>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<script src="../assets/format.js?v=20261001j"></script>
+<script src="../assets/api.js?v=20261001j"></script>
+<script src="../assets/ui-components.js?v=20261001j"></script>
+<script src="../assets/shell.js?v=20261001j"></script>
+<script src="../assets/rival-new-live.js?v=20261101d"></script>
+</body>
+</html>

@@ -1,0 +1,290 @@
+/* 核心款追踪只补页面结构；颜色、圆角、控件一律走全局设计系统 token。
+   页面回答三件事：核心款清单谁在跑、单款逐日怎么变、推广效率是否成立。 */
+body[data-page="core-tracking"] .demo-page { max-width: 1680px; }
+/* 页头不再自带 margin-bottom：纵向节奏统一交给 .ct-page 的 gap，
+   否则标题到第一块是 36px、其余块之间只有 16px，一眼就看得出不齐。 */
+body[data-page="core-tracking"] .ui-page-header { margin-bottom: 0; }
+body[data-page="core-tracking"] .ct-page {
+  display: grid;
+  gap: var(--space-4);
+}
+body[data-page="core-tracking"] .ct-page > .ui-panel { padding: 0; overflow: hidden; }
+body[data-page="core-tracking"] .ct-page > .ui-panel > .ui-panel__header { padding: var(--space-3) var(--space-4); }
+body[data-page="core-tracking"] .ct-page > .ui-panel > .ui-panel__body { padding: 0; }
+body[data-page="core-tracking"] .ct-panel--flush .ui-panel__body { padding: 0; }
+
+.ct-state { color: var(--text-secondary); font-size: var(--font-size-meta); }
+.ct-state.is-error { color: var(--danger-text); }
+/* 逐日表首列同样是 <th scope="row">，同一原因需要透明。 */
+.ct-table tbody th { background: transparent; font-weight: 500; }
+/* ---------- 核心款清单：一行一款的紧凑表 ---------- */
+.ct-list { padding: 0 var(--space-4) var(--space-3); }
+.ct-list > .ui-data-state { padding: var(--space-4) 0; }
+.ct-list .ct-table-wrap { border: 0; }
+
+/* 首列是 <th scope="row">，会吃到 .ui-data-table th 的 --surface-muted 底，
+   整列看起来像一直被高亮。行头必须透明，让行自身的 hover/选中底色透上来。 */
+.ct-product-table tbody th { background: transparent; font-weight: 500; }
+.ct-product-table tbody tr { cursor: pointer; transition: background-color 120ms ease; }
+.ct-product-table tbody tr:hover { background: var(--surface-muted); }
+.ct-product-table tbody tr.is-selected { background: var(--surface-selected); }
+.ct-product-table tbody tr.is-selected .ct-product-name { color: var(--brand-text); }
+.ct-product-table .ct-col-product { min-width: 260px; }
+.ct-product-table .ct-col-trend { width: 108px; }
+
+.ct-product {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ct-product:focus-visible { outline: none; box-shadow: var(--focus-shadow); border-radius: var(--radius-sm); }
+.ct-product-text { display: grid; gap: 1px; min-width: 0; }
+/* 徽标是 grid item：默认会吃满列宽被拉成一条色带，还顺带把行高从 40 撑到 60。
+   现在它挂在副信息那一行里，按内容收缩即可。 */
+.ct-product-text .ui-badge { justify-self: start; width: auto; flex: 0 0 auto; }
+.ct-product-name {
+  color: var(--text-primary);
+  font-size: var(--font-size-secondary);
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.ct-product-sub {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-tertiary);
+  font-size: var(--font-size-micro);
+  white-space: nowrap;
+}
+.ct-product-sub .ui-badge { font-size: var(--font-size-micro); padding: 0 var(--space-1); height: 18px; }
+/* ---------- 主图缩略 ---------- */
+.ct-thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ct-thumb-size, 48px);
+  height: var(--ct-thumb-size, 48px);
+  flex: 0 0 auto;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+.ct-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ct-thumb.is-empty { border-style: dashed; }
+.ct-thumb-fallback { color: var(--text-tertiary); font-size: var(--font-size-micro); }
+
+/* ---------- 迷你趋势 ---------- */
+.ct-spark { display: inline-flex; align-items: center; }
+.ct-spark-svg { display: block; width: 92px; height: 28px; }
+.ct-spark-line { fill: none; stroke: var(--brand); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.ct-spark-empty { color: var(--text-tertiary); font-size: var(--font-size-micro); }
+
+/* ---------- 明细区表头 ---------- */
+.ct-detail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border-default);
+}
+.ct-detail-head[hidden] { display: none; }
+.ct-detail-title { display: grid; gap: 1px; min-width: 0; }
+.ct-detail-name { color: var(--text-primary); font-size: var(--font-size-secondary); font-weight: 500; }
+.ct-detail-sub { color: var(--text-tertiary); font-size: var(--font-size-micro); }
+
+/* ---------- 逐日表 ---------- */
+/* 纵向滚动交给 .ui-table-wrap 自己：它带 max-height，所以真的会滚动，thead/tfoot 的
+   sticky 才有参照物。外层 .ct-scroll 只管布局，让分页条留在滚动区外——否则它会被
+   排到表格底部，要滚到底才看得见，而合计行吸底后又正好压住它。 */
+.ct-scroll { display: flex; flex-direction: column; overflow: visible; padding: 0 var(--space-4); }
+.ct-scroll .ui-table-wrap { overflow: auto; max-height: min(64vh, 720px); border: 0; }
+.ct-table thead th { position: sticky; top: 0; z-index: 1; background: var(--surface-muted); white-space: nowrap; }
+/* 逐日表 19 列，按全局 12px 单侧内距算下来还差 98px 才不横滚。
+   收到 8px 正好抹平，数字右对齐后读起来也不挤（19 列 × 8px = 152px）。 */
+.ct-table thead th, .ct-table tbody th, .ct-table tbody td, .ct-table tfoot th, .ct-table tfoot td { padding: 0 var(--space-2); }
+.ct-table tbody th, .ct-table tbody td { white-space: nowrap; }
+.ct-table tbody th { text-align: left; font-weight: 400; color: var(--text-primary); }
+.ct-table tfoot th, .ct-table tfoot td { border-top: 1px solid var(--border-strong); font-weight: 500; color: var(--text-primary); }
+.ct-table tbody tr:hover { background: var(--surface-muted); }
+.ct-table .ct-col-date { position: sticky; left: 0; z-index: 2; background: var(--surface-base); }
+.ct-table thead .ct-col-date { z-index: 3; background: var(--surface-muted); }
+.ct-table tfoot .ct-col-date { background: var(--surface-base); }
+
+/* 分组表头：整块 thead 一起吸顶，两行天然不重叠，不需要任何偏移量。
+   单独给每个 th 设 top 会因表格单元格的高度由行布局决定而算不准。 */
+.ct-table.has-groups thead { position: sticky; top: 0; z-index: 3; }
+.ct-table.has-groups .ct-group-row th {
+  position: static;
+  padding: 0 var(--space-2);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: var(--font-size-micro);
+  font-weight: 500;
+  text-align: center;
+  border-bottom: 1px solid var(--border-default);
+}
+.ct-table.has-groups .ct-group-row th.ct-group-blank { background: var(--surface-muted); }
+.ct-table.has-groups thead tr:not(.ct-group-row) th { position: static; top: auto; }
+
+/* ---------- 其它 ---------- */
+.ct-tone--up { color: var(--success-text); }
+.ct-tone--down { color: var(--danger-text); }
+.ct-tone--flat { color: var(--text-secondary); }
+
+.ct-muted { color: var(--text-tertiary); }
+.ct-meta-mode { color: var(--brand-text); }
+
+.ct-notes {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  /* 左内缩与面板其它内容对齐（=--space-4），原来多减 12px 让说明文字比标题多缩进一档。 */
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-meta);
+}
+.ct-notes code { font-family: var(--font-mono); color: var(--text-primary); }
+
+/* 候选行主图 */
+.ct-candidate-thumb {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+.ct-candidate-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ct-picker-thumb-fallback {
+  color: var(--text-tertiary);
+  font-size: var(--font-size-micro);
+  line-height: 1;
+}
+
+/* 选款弹窗 */
+.ct-picker-body { display: grid; gap: var(--space-2); }
+.ct-picker-search { width: 100%; }
+.ct-picker-list {
+  display: grid;
+  gap: 2px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-base);
+}
+.ct-picker-empty {
+  margin: 0;
+  padding: var(--space-4);
+  color: var(--text-tertiary);
+  font-size: var(--font-size-meta);
+  text-align: center;
+}
+.ct-candidate {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.ct-candidate:hover { background: var(--surface-muted); }
+.ct-candidate.is-selected { background: var(--surface-selected); border-color: var(--border-strong); }
+.ct-candidate:focus-visible { outline: none; box-shadow: var(--focus-shadow); }
+.ct-candidate-thumb { width: 36px; height: 36px; }
+.ct-candidate-copy { display: grid; gap: 1px; flex: 1 1 auto; min-width: 0; }
+.ct-candidate-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-secondary);
+}
+.ct-candidate-meta { color: var(--text-tertiary); font-size: var(--font-size-micro); }
+/* 行尾星标：标记/取消核心款。☆ 未标记，★ 已标记。 */
+.ct-star {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--font-size-body);
+  line-height: 1;
+  cursor: pointer;
+}
+.ct-star:hover { background: var(--surface-muted); color: var(--text-primary); }
+.ct-star.is-on { color: var(--brand); }
+.ct-star:focus-visible { outline: none; box-shadow: var(--focus-shadow); }
+.ct-star:disabled { cursor: progress; opacity: 0.6; }
+.ct-foot-label { font-weight: 500; color: var(--text-primary); }
+/* 合计行里不该有合计的列：显示破折号并带 title 说明，别和「数据缺失」的 -- 混为一谈。 */
+.ct-foot-note { color: var(--text-tertiary); cursor: help; }
+/* 合计行（tfoot）常驻可见：它原来在 .ct-scroll 的滚动区里，29 天数据分 2 页时
+   要滚到底才看得到，而「合计」恰恰是每天最先要读的数。 */
+.ct-scroll .ui-table-wrap + .table-controls { margin-top: 0; }
+.ct-table tfoot { position: sticky; bottom: 0; z-index: 2; }
+.ct-table tfoot th, .ct-table tfoot td { background: var(--surface-base); }
+
+.ct-meta-warn { color: var(--warning-text); }
+
+/* 待整改方案：原飞书表每款一块文字结论，这里落到商品备注。
+   .ct-plan-list 在 .ui-panel__body 内，body 没有内距，所以要自己补 left。 */
+.ct-plan-list { padding: var(--space-2) var(--space-4); }
+.ct-plan-items { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-2); }
+.ct-plan-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border-default);
+  font-size: var(--font-size-meta);
+}
+.ct-plan-item:last-child { border-bottom: 0; }
+.ct-plan-text { flex: 1 1 auto; min-width: 0; color: var(--text-primary); }
+.ct-plan-time { flex: 0 0 auto; color: var(--text-tertiary); font-size: var(--font-size-micro); }
+.ct-plan-empty { margin: 0; color: var(--text-tertiary); font-size: var(--font-size-meta); }
+.ct-plan-form {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border-default);
+}
+.ct-plan-form .input { flex: 1 1 auto; min-width: 0; }
+
+.ct-panel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border-default);
+  color: var(--text-secondary);
+  font-size: var(--font-size-meta);
+}
+.ct-panel-meta strong { color: var(--text-primary); font-weight: 500; }

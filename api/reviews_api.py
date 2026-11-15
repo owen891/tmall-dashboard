@@ -245,7 +245,7 @@ def get_review_data():
                 SUM({visitors_col}) as visitors,
                 AVG(payment_conversion) as conversion,
                 SUM(ad_spend) as ad_spend,
-                SUM(ad_spend) / NULLIF(SUM(payment_amount), 0) as ad_ratio,
+                SUM(ad_spend) / NULLIF(SUM(payment_amount) - SUM(refund_amount), 0) as net_expense_ratio,
                 SUM(payment_amount) / NULLIF(SUM(ad_spend), 0) as overall_roi,
                 {click_rate_expr},
                 AVG(cart_rate) as cart_rate,
@@ -287,7 +287,7 @@ def get_review_data():
                     SUM({visitors_col}) as visitors,
                     AVG(payment_conversion) as conversion,
                     SUM(ad_spend) as ad_spend,
-                    SUM(ad_spend) / NULLIF(SUM(payment_amount), 0) as ad_ratio,
+                    SUM(ad_spend) / NULLIF(SUM(payment_amount) - SUM(refund_amount), 0) as net_expense_ratio,
                     SUM(payment_amount) / NULLIF(SUM(ad_spend), 0) as overall_roi,
                     {click_rate_expr},
                     AVG(cart_rate) as cart_rate,
@@ -319,7 +319,7 @@ def get_review_data():
                     SUM({visitors_col}) as visitors,
                     AVG(payment_conversion) as conversion,
                     SUM(ad_spend) as ad_spend,
-                    SUM(ad_spend) / NULLIF(SUM(payment_amount), 0) as ad_ratio,
+                    SUM(ad_spend) / NULLIF(SUM(payment_amount) - SUM(refund_amount), 0) as net_expense_ratio,
                     SUM(payment_amount) / NULLIF(SUM(ad_spend), 0) as overall_roi,
                     {click_rate_expr},
                     AVG(cart_rate) as cart_rate,
@@ -340,7 +340,7 @@ def get_review_data():
             {'key': 'visitors', 'label': '访客数', 'format': 'number', 'icon': '👁'},
             {'key': 'conversion', 'label': '转化率', 'format': 'percent', 'icon': '🎯'},
             {'key': 'ad_spend', 'label': '推广花费', 'format': 'money', 'icon': '📢'},
-            {'key': 'ad_ratio', 'label': '费比', 'format': 'percent', 'icon': '📊'},
+            {'key': 'net_expense_ratio', 'label': '净费比', 'format': 'percent', 'icon': '📊'},
             {'key': 'overall_roi', 'label': '投产比', 'format': 'decimal', 'icon': '📈'},
             {'key': 'click_rate', 'label': '点击率', 'format': 'percent', 'icon': '🖱'},
             {'key': 'cart_rate', 'label': '加购率', 'format': 'percent', 'icon': '🛒'},
@@ -350,7 +350,7 @@ def get_review_data():
         ]
 
         # Lower is better for these metrics
-        lower_better = {'ad_ratio', 'refund_amount'}
+        lower_better = {'net_expense_ratio', 'refund_amount'}
 
         result_metrics = []
         for m in metrics:

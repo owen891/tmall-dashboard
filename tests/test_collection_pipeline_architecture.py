@@ -222,11 +222,13 @@ class PartitionAcceptanceTests(unittest.TestCase):
     BASELINE_DAYS = ('2026-10-19', '2026-10-20', '2026-10-21')
     TARGET_DAY = '2026-10-22'
 
-    def _build(self, promotion_rows, other_rows=4, daily_rows=None):
+    def _build(self, promotion_rows, other_rows=4, daily_rows=None, ipv=1):
         conn = sqlite3.connect(self.db_path)
         try:
-            conn.execute('CREATE TABLE daily_data '
-                         '(shop_id TEXT, product_id TEXT, date TEXT, payment_amount REAL)')
+            # ipv / ad_spend 在覆盖率验收里（流量口径是否产出的探针），夹具必须给值，
+            # 否则所有用例都会因「流量列塌陷」被判 partial。
+            conn.execute('CREATE TABLE daily_data (shop_id TEXT, product_id TEXT, '
+                         'date TEXT, payment_amount REAL, ipv INTEGER, ad_spend REAL)')
             conn.execute('CREATE TABLE sycm_flow_source_daily '
                          '(stat_date TEXT, channel_name TEXT, uv INTEGER, pay_amount REAL)')
             conn.execute('CREATE TABLE sycm_item_flow_source_daily '
@@ -239,8 +241,8 @@ class PartitionAcceptanceTests(unittest.TestCase):
                          '(shop_id TEXT, date TEXT, payment_amount REAL)')
             for day in self.BASELINE_DAYS:
                 conn.executemany(
-                    'INSERT INTO daily_data VALUES (?,?,?,?)',
-                    [('shop-1', f'p{i}', day, 1.0) for i in range(other_rows)])
+                    'INSERT INTO daily_data VALUES (?,?,?,?,?,?)',
+                    [('shop-1', f'p{i}', day, 1.0, ipv, 1.0) for i in range(other_rows)])
                 conn.executemany(
                     'INSERT INTO sycm_flow_source_daily VALUES (?,?,?,?)',
                     [(day, f'ch{i}', 1, 1.0) for i in range(other_rows)])
@@ -257,8 +259,9 @@ class PartitionAcceptanceTests(unittest.TestCase):
             # store_daily_facts gap could never be attributed to aggregation.
             target_rows = other_rows if daily_rows is None else daily_rows
             conn.executemany(
-                'INSERT INTO daily_data VALUES (?,?,?,?)',
-                [('shop-1', f'p{i}', self.TARGET_DAY, 1.0) for i in range(target_rows)])
+                'INSERT INTO daily_data VALUES (?,?,?,?,?,?)',
+                [('shop-1', f'p{i}', self.TARGET_DAY, 1.0, ipv, 1.0)
+                 for i in range(target_rows)])
             conn.executemany(
                 'INSERT INTO promotion_daily_facts VALUES (?,?,?,?,?)',
                 [('shop-1', self.TARGET_DAY, f'c{i}', 1.0, 1)
@@ -318,6 +321,47 @@ class PartitionAcceptanceTests(unittest.TestCase):
             conn.close()
         result = self._inspect()
         self.assertEqual(result['tables']['daily_data']['status'], 'verified')
+
+    def test_partition_without_traffic_column_is_rejected(self):
+        """只采到财务列、流量列整批为空的日必须判缺口。
+
+        2026-11-03/04 真实故障：BI 对那两天整批返回 visitor/adCost 为 '--'，
+        2121 行里 ad_spend 全 NULL、仅 6 行有 ipv。旧验收只看 payment_amount，
+        这种半残日直接通过，复盘页随即渲染出「推广花费 ¥0 / 客单价 ¥543」。
+        0 是合法值（上一条用例），NULL 才是缺口 —— 两者必须区分。
+
+        判据用覆盖率而非 required_fields：正常日也有 0.2~1.6% 的商品本来没访客，
+        「任一行为空即 reject」会让每天都误判。实测分布是断裂的：
+        正常日 ipv 覆盖 98.4%~99.9%，异常日 0.3%。
+        """
+        self._build(promotion_rows=900, ipv=None)
+        result = self._inspect()
+        daily = result['tables']['daily_data']
+        self.assertEqual(daily['status'], 'partial')
+        self.assertIn('traffic_columns_missing', daily['reasons'])
+        self.assertIn('访客数', daily['coverage']['missing_columns'])
+
+    def test_sparse_traffic_rows_do_not_fail_the_partition(self):
+        """个别商品没访客是正常现象，不能把整日判成缺口。
+
+        真实分布：正常日 ipv 覆盖 98.4%~99.9%（个别商品当天确实零访客）。
+        若按「任一行该字段为空即 reject」判定，这些正常日会被天天误报，
+        真缺口反而被噪音淹没。
+        """
+        self._build(promotion_rows=900, ipv=1)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            # 4 行里 1 行没访客 = 75% 覆盖，仍高于 50% 下限。
+            conn.execute("UPDATE daily_data SET ipv=NULL "
+                         "WHERE rowid=(SELECT MIN(rowid) FROM daily_data "
+                         f"WHERE date='{self.TARGET_DAY}')")
+            conn.commit()
+        finally:
+            conn.close()
+        result = self._inspect()
+        daily = result['tables']['daily_data']
+        self.assertEqual(daily['status'], 'verified')
+        self.assertAlmostEqual(daily['coverage']['ratios']['ipv'], 0.75, places=4)
 
     def test_empty_derived_partition_requires_aggregation(self):
         self._build(promotion_rows=900)
@@ -391,7 +435,10 @@ class LauncherDatePropagationTests(unittest.TestCase):
     def test_catchup_propagates_aggregate_failure(self):
         text = self._script('catchup_collect.ps1').read_text(encoding='utf-8-sig')
         self.assertIn('$aggExit', text)
-        self.assertIn('if ($aggExit -ne 0) { exit $aggExit }', text)
+        # Every exit path must release the machine-level browser lease first,
+        # otherwise a failing run keeps the shared browser locked for other
+        # projects until the TTL expires.
+        self.assertIn('Exit-WithLease $aggExit', text)
 
     def test_catchup_verifies_the_target_partition_afterwards(self):
         text = self._script('catchup_collect.ps1').read_text(encoding='utf-8-sig')

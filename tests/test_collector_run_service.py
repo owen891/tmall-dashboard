@@ -323,7 +323,11 @@ class CollectorRunServiceTests(unittest.TestCase):
             (root / 'scripts' / 'run_daily_collect.ps1').read_text(encoding='utf-8'),
         ]
         self.assertIn("TMALL_CDP_PORT', '9223'", sources[0])
-        self.assertIn("TMALL_CDP_PORT', '9223'", sources[1])
+        # 2026-11-03：采集浏览器换成 ego（每次启动协商随机端口）。写死 9223 的两个
+        # 入口改成走统一端点解析，并用 cdp_cookies 兼容 Chrome 155（无 getAllCookies）。
+        self.assertIn('cdp_endpoint.port(', sources[1])
+        self.assertIn('import cdp_cookies', sources[1])
+        self.assertNotIn('"method": "Network.getAllCookies"', sources[1])
         # Browser entrypoints now share a validated configuration reader rather
         # than duplicating literals. Exercise its default and explicit override.
         import sys
@@ -333,7 +337,7 @@ class CollectorRunServiceTests(unittest.TestCase):
             self.assertEqual(resolve_browser(directory, environ=env)['port'], 9223)
             self.assertEqual(resolve_browser(directory, environ={**env, 'TMALL_CDP_PORT': '41999'})['port'], 41999)
         self.assertIn('Resolve-CollectorBrowser', sources[2])
-        self.assertIn('else { 9223 }', sources[3])
+        self.assertIn('Resolve-CollectorEndpoint', sources[3])
         self.assertNotIn('else { 9222 }', sources[3])
 
     def test_scheduled_collectors_keep_timeout_output_and_terminal_partial_states(self):

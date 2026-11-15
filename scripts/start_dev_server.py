@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import sys
 import socket
+import threading
 import traceback
 
 PROJECT_ROOT = str(Path(os.environ.get('TMALL_PROJECT_ROOT') or Path(__file__).resolve().parents[1]).resolve())
@@ -69,6 +70,23 @@ def serve(app_factory, port, log):
                                clear_untrusted_proxy_headers=True)
         application = app_factory()
         dispatcher.set_thread_count(4)
+        # 能力目录预热：build_catalog 要对 19 个数据域 × 35 张表做全表扫描
+        # （25GB 生产库上冷约 8.5s、热约 1.2s），前端每个页面加载都会请求
+        # 能力目录。在服务可用后后台构建一次，首个访问者不必承担冷启动延迟。
+        # 放在启动脚本而不是 create_app：工厂层起线程会在 Windows 上持住
+        # SQLite 连接，测试销毁临时库目录时因文件锁报 WinError 32。
+        def _prewarm_catalog(app=application):
+            try:
+                from services.data_capability_service import build_catalog
+                build_catalog(app.config['DATABASE_PATH'])
+                print(json.dumps({'event': 'capability_catalog_prewarmed',
+                                  'time': datetime.now().astimezone().isoformat()},
+                                 ensure_ascii=False), file=log, flush=True)
+            except Exception:
+                print(json.dumps({'event': 'capability_catalog_prewarm_failed',
+                                  'time': datetime.now().astimezone().isoformat()},
+                                 ensure_ascii=False), file=log, flush=True)
+        threading.Thread(target=_prewarm_catalog, name='capability-prewarm', daemon=True).start()
         print(json.dumps({
             'event': 'dashboard_ready', 'server': 'waitress',
             'pid': os.getpid(), 'host': '127.0.0.1', 'port': port,

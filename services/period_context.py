@@ -46,6 +46,8 @@ from services.period_context_ads import (
     _rate_change,
     _channel_derived_metrics,
     _dmp_traffic_dimension,
+    _sycm_shop_traffic_dimension,
+    _sycm_item_traffic_dimension,
     _campaign_attribution,
     _attribution_channel_rows,
     _ads_direct_totals,
@@ -172,9 +174,61 @@ def build_context(period_type, period_key, saved_target=None, category_mode=None
         # 长期为空。达摩盘有商品级访客拆分且可按品类过滤（标品口径所需）。
         # 窗口口径不匹配（period 天数 ≠ 复盘天数，或快照末日 ≠ 本期末日）时返回
         # None，退回 daily_data，绝不拿错窗口数据冒充本期。
+        #
+        # 降级必须是**可见的**：一个源停采后页面若只是悄悄换成次优口径，读者会
+        # 以为看到的就是原来那个数（2026-11-09 实测：dmp_shop 停采 15 天，复盘页
+        # 静默从达摩盘退到 daily_data，三行恒空却无人察觉）。因此这里记录
+        # 每一层为什么没被采用，随 traffic 一起下发，前端在口径说明里展示。
+        traffic_fallback_notes = []
         dmp_traffic = _dmp_traffic_dimension(conn, period, compare, category_label)
         if dmp_traffic and dmp_traffic.get('available'):
             traffic = dmp_traffic
+        else:
+            # 达摩盘为什么没用上：区分「没采到」与「窗口对不上」，两者处置不同
+            # （前者去补采，后者换周期或等快照）。这里只做归因，不改判定。
+            latest_dmp = None
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dmp_shop_items'"
+            ).fetchone():
+                latest_dmp = conn.execute('SELECT MAX(end_date) FROM dmp_shop_items').fetchone()
+            if latest_dmp and latest_dmp[0]:
+                traffic_fallback_notes.append(
+                    f'达摩盘快照未覆盖本期末日（最新 {str(latest_dmp[0])[:10]}），'
+                    f'已改用生意参谋口径。')
+            else:
+                traffic_fallback_notes.append('达摩盘快照无数据，已改用生意参谋口径。')
+            # 优先级按口径完整度排，不是按「能过滤品类」排：
+            # - 不筛品类 → 店铺树（全店唯一访客，四行严格互斥、合计 100%）；
+            # - 筛品类   → 单品树（可按品类过滤），但它是 TOP 商品样本 + 多触点，
+            #   只能退而求其次。店铺树在此处**不可用**：没有商品维度，全店流量
+            #   塞进品类复盘会直接误导。
+            # 两者的限制都由返回里的 scope/multi_touch 交给前端披露。
+            if category_label:
+                sycm_traffic = _sycm_item_traffic_dimension(conn, period, compare, category_label)
+                if sycm_traffic and sycm_traffic.get('available'):
+                    traffic = sycm_traffic
+                else:
+                    traffic_fallback_notes.append(
+                        '生意参谋单品流量在本期按当前品类无匹配记录，退回 BI 日快照口径'
+                        '（仅搜索可用，其余来源与占比缺口见下方说明）。')
+            else:
+                shop_traffic = _sycm_shop_traffic_dimension(conn, period, compare, category_label)
+                if shop_traffic and shop_traffic.get('available'):
+                    traffic = shop_traffic
+                else:
+                    # 店铺树缺失时再退单品树（全店 scope 的 TOP 样本），总比
+                    # daily_data 的「搜索 + 未归类」信息量大。
+                    item_traffic = _sycm_item_traffic_dimension(conn, period, compare, category_label)
+                    if item_traffic and item_traffic.get('available'):
+                        traffic = item_traffic
+                        traffic_fallback_notes.append(
+                            '生意参谋店铺流量来源缺本期数据，改用单品流量 TOP 样本（多触点口径）。')
+                    else:
+                        traffic_fallback_notes.append(
+                            '生意参谋流量来源在本期无记录，退回 BI 日快照口径'
+                            '（仅搜索可用，其余来源与占比缺口见下方说明）。')
+        if traffic_fallback_notes:
+            traffic['fallback_notes'] = traffic_fallback_notes
         promotion = _promotion_dimension(conn, period, compare, category_label)
         promotion_items = _promotion_items_block(conn, period, category_label)
         # 计划 → 商品归因（对齐 XMind「推广计划拆解」+ 补商品级全站推广）。

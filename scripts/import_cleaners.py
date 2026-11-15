@@ -1,3 +1,11 @@
+"""Excel/CSV 单元格清洗器（旧版导入链路专用）。
+
+不要把这个模块命名为 ``scripts/utils.py``：仓库根目录有同名的 ``utils/`` 包，
+任何测试只要把 ``scripts/`` 放进 ``sys.path``，``scripts/utils.py`` 就会遮蔽
+顶层 ``utils`` 包，``from utils.goal_allocation import ...`` 立刻报
+「'utils' is not a package」，同一次 pytest 会话里后续所有用例全部导入失败。
+2026-10-29 由 ``scripts/utils.py`` 改名而来，就是为了让这个遮蔽源不存在。
+"""
 import re
 import pandas as pd
 

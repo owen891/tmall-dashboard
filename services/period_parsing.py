@@ -24,26 +24,24 @@ def _month_bounded_weeks(year, month):
     """计算某年某月的月内分周列表。
 
     返回 [(week_num, start_date, end_date), ...]，周不跨月：
-    - 第 1 周：从 1 号到第一个周日
-    - 中间周：周一到周日
-    - 最后一周：从最后一个周一到月末
+    - 第 1 周：1 号到 8 号（用户 2026-11-11 指定口径）
+    - 中间周：8 天（上一周结束次日 +7）
+    - 最后一周：剩余天数（不足 8 天时截至月末）
     """
     first_day = date(year, month, 1)
     last_day_num = calendar.monthrange(year, month)[1]
     last_day = date(year, month, last_day_num)
 
     weeks = []
-    # 第 1 周：1 号到第一个周日
-    first_sunday = first_day + timedelta(days=(6 - first_day.weekday()) % 7)
-    if first_sunday > last_day:
-        first_sunday = last_day
-    weeks.append((1, first_day, first_sunday))
+    # 第 1 周：1 号到 8 号（固定 8 天，不足 8 天的月末截断）
+    wk1_end = min(date(year, month, 8), last_day)
+    weeks.append((1, first_day, wk1_end))
 
-    # 中间周和最后一周
-    current = first_sunday + timedelta(days=1)
+    # 中间周和最后一周：每 8 天一段
+    current = wk1_end + timedelta(days=1)
     while current <= last_day:
         week_start = current
-        week_end = current + timedelta(days=6)
+        week_end = current + timedelta(days=7)
         if week_end > last_day:
             week_end = last_day
         weeks.append((len(weeks) + 1, week_start, week_end))
@@ -55,9 +53,10 @@ def _month_bounded_weeks(year, month):
 def _month_time_progress(end):
     """月内时间进度 = 周期结束日 / 当月天数（对齐用户「经营目标」表）。
 
-    用户表实测：9 月 W1(9/1-6)=6/30=20.00%、W2(9/7-13)=13/30=43%、
-    W3(9/14-20)=20/30=67%、W4(9/21-27)=27/30=90%、W5(9/28-30)=30/30=100%。
     它只跟**结束日**有关，所以月复盘恒为 100%、在途周也照常给值（用户表同样如此）。
+    注意：2026-11-11 起月内分周口径改为 8 天一周（W1=1~8 日），用户 9 月表
+    （W1=9/1-6=20% 等）基于旧的「1 号到第一个周日」口径，进度值不再逐周对应，
+    但公式本身（结束日/当月天数）不受分周口径影响，保持不变。
     """
     days_in_month = calendar.monthrange(end.year, end.month)[1]
     return end.day / days_in_month

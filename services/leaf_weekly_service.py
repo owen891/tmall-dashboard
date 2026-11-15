@@ -174,7 +174,7 @@ def summarize_week(category_mode: str | None = None, shop_id: str | None = None)
                     'cart_rate': _rate(g['cart_qty'], g['ipv']),
                     'cart_qty': int(g['cart_qty']) or None,
                     'ad_spend': g['ad_spend'] or None,
-                    'ad_ratio': _rate(g['ad_spend'], net_sales),
+                    'net_expense_ratio': _rate(g['ad_spend'], net_sales),
                     'profit': g['operating_profit'] or None,
                     'profit_rate': _rate(g['operating_profit'], net_sales),
                 }
@@ -204,7 +204,7 @@ def summarize_week(category_mode: str | None = None, shop_id: str | None = None)
                 'profit': field_change('profit'),
             }
             # 占比类指标用百分点差
-            for field in ('ad_ratio', 'profit_rate'):
+            for field in ('net_expense_ratio', 'profit_rate'):
                 a, b = w0.get(field), w1.get(field)
                 row[field + '_mom_pp'] = None if a is None or b is None else a - b
                 a, b = w0.get(field), y0.get(field)
@@ -237,7 +237,7 @@ def summarize_week(category_mode: str | None = None, shop_id: str | None = None)
                 'aov': _rate(sums['payment_amount'], sums['buyers']),
                 'cart_rate': _rate(sums['cart_qty'], sums['ipv']),
                 'ad_spend': sums['ad_spend'] or None,
-                'ad_ratio': _rate(sums['ad_spend'], net),
+                'net_expense_ratio': _rate(sums['ad_spend'], net),
                 'profit': sums['operating_profit'] or None,
                 'profit_rate': _rate(sums['operating_profit'], net),
             }

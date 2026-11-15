@@ -28,7 +28,7 @@
       : Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 0 });
 
     // 4-3：极性必须按指标区分 —— 改之前这里是「正=绿」一刀切，
-    // 于是「推广花费上涨」「费比上涨」也被涂成绿色（负向指标误色）。
+    // 于是「推广花费上涨」「净费比上涨」也被涂成绿色（负向指标误色）。
     function deltaBadge(rate, metricKey) {
       if (rate === null || rate === undefined || Number.isNaN(Number(rate))) return h('span', { class: 'lb-delta lb-delta--na', text: '--' });
       const n = Number(rate);
@@ -95,7 +95,7 @@
         { label: '本周推广花费', value: `¥${fmtWan(w0.ad_spend)}`, delta: deltaBadge(pctChange(w0.ad_spend, baseline.ad_spend), 'ad_spend') },
         { label: '本周利润', value: `¥${fmtWan(w0.profit)}`, delta: deltaBadge(pctChange(w0.profit, baseline.profit), 'profit') },
         { label: '本周利润率', value: fmtPct(w0.profit_rate), delta: ppBadge(ppChange(w0.profit_rate, baseline.profit_rate), 'profit_rate') },
-        { label: '本周费比', value: fmtPct(w0.ad_ratio), delta: ppBadge(ppChange(w0.ad_ratio, baseline.ad_ratio), 'ad_ratio') },
+        { label: '本周净费比', value: fmtPct(w0.net_expense_ratio), delta: ppBadge(ppChange(w0.net_expense_ratio, baseline.net_expense_ratio), 'net_expense_ratio') },
       ];
       const kpiRow = h('div', { class: 'leaf-board__kpis' }, ...kpis.map((k) =>
         h('div', { class: 'leaf-board__kpi' },
@@ -151,7 +151,7 @@
           aov: cell('aov', (v) => v != null ? `¥${Number(v).toFixed(1)}` : '--'),
           cart_rate: cell('cart_rate', (v) => fmtPct(v)),
           ad_spend: cell('ad_spend'),
-          ad_ratio: ratioCell('ad_ratio'),
+          net_expense_ratio: ratioCell('net_expense_ratio'),
           profit: cell('profit'),
           profit_rate: ratioCell('profit_rate'),
         };
@@ -170,7 +170,7 @@
           { key: 'aov', label: '客单价', numeric: true, headerClassName: 'leaf-board__th' },
           { key: 'cart_rate', label: '加购率', numeric: true, headerClassName: 'leaf-board__th' },
           { key: 'ad_spend', label: '推广花费', numeric: true, headerClassName: 'leaf-board__th' },
-          { key: 'ad_ratio', label: '费比', numeric: true, headerClassName: 'leaf-board__th' },
+          { key: 'net_expense_ratio', label: '净费比', numeric: true, headerClassName: 'leaf-board__th' },
           { key: 'profit', label: '利润额', numeric: true, headerClassName: 'leaf-board__th' },
           { key: 'profit_rate', label: '利润率', numeric: true, headerClassName: 'leaf-board__th' },
         ],

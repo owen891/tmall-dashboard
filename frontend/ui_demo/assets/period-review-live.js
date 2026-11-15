@@ -184,26 +184,22 @@
   }
 
   // 月内分周：返回 YYYY-MM-WN 格式的周期键。
-  // 规则与后端 _month_bounded_weeks 一致：
-  // W1 从 1 号到第一个周日，中间周周一到周日，最后一周到月末。
+  // 规则与后端 _month_bounded_weeks 一致（用户 2026-11-11 指定口径）：
+  // W1 从 1 号到 8 号，中间周每 8 天一段，最后一周剩余天数截至月末。
   function monthWeekKey(dateString) {
     const base = new Date(`${dateString}T00:00:00`);
     const year = base.getFullYear();
     const month = base.getMonth() + 1;
     const lastDay = new Date(year, month, 0).getDate();
     const weeks = [];
-    // W1：1 号到第一个周日
-    const firstDay = new Date(year, month - 1, 1);
-    const firstSunday = new Date(firstDay);
-    firstSunday.setDate(1 + ((7 - firstDay.getDay()) % 7));
-    let wk1End = firstSunday.getDate();
-    if (wk1End > lastDay) wk1End = lastDay;
+    // W1：1 号到 8 号
+    const wk1End = Math.min(8, lastDay);
     weeks.push({ num: 1, start: 1, end: wk1End });
-    // 中间周和最后一周
+    // 中间周和最后一周：每 8 天一段
     let cur = wk1End + 1;
     while (cur <= lastDay) {
       const wStart = cur;
-      let wEnd = cur + 6;
+      let wEnd = cur + 7;
       if (wEnd > lastDay) wEnd = lastDay;
       weeks.push({ num: weeks.length + 1, start: wStart, end: wEnd });
       cur = wEnd + 1;
@@ -388,12 +384,17 @@
       enableLightDismiss(actionDialog);
     }
     const share = productShare(row);
+    // 同比榜的诊断弹窗：基线是去年同期，不能套环比那套「上期/变化」字段，
+    // 否则弹窗里的「上期」会被当成同比基线读。
+    const yoyMode = diagnosisSource?.yoy === true;
     const rate = withDelta ? declineRate(row) : null;
     const tags = [];
-    if (withDelta) tags.push('下滑商品');
+    if (yoyMode) tags.push('同比下滑商品');
+    else if (withDelta) tags.push('下滑商品');
     else tags.push('销售 TOP');
     if (row.tags) tags.push(...String(row.tags).split(',').map((item) => item.trim()).filter(Boolean));
     if (withDelta && rate === null) tags.push('对比数据不足');
+    if (yoyMode && (row.yoy_change_rate === null || row.yoy_change_rate === undefined)) tags.push('去年无可比数据');
     const metricPair = (label, current, previous, format = 'decimal') => h('div', null,
       h('span', { text: label }),
       h('strong', { text: safeMetric(current, format, '\u4e0d\u53ef\u5224\u65ad') }),
@@ -411,18 +412,23 @@
       withDelta ? h('div', null, h('span', { text: '上期销售额' }), h('strong', { text: safeMetric(row.prev_gsv, 'money') })) : null,
       withDelta ? h('div', null, h('span', { text: '变化金额' }), h('strong', { text: safeMetric(row.delta, 'money', '不可判断') })) : null,
       withDelta ? h('div', null, h('span', { text: '变化比例' }), h('strong', { text: rate === null ? '不可判断' : `${(rate * 100).toFixed(2)}%` })) : null,
+      yoyMode ? h('div', null, h('span', { text: '去年同期销售额' }), h('strong', { text: safeMetric(row.yoy_gsv, 'money', '去年无数据') })) : null,
+      yoyMode ? h('div', null, h('span', { text: '同比变化金额' }), h('strong', { text: safeMetric(row.yoy_delta, 'money', '去年无数据') })) : null,
+      yoyMode ? h('div', null, h('span', { text: '同比变化比例' }), h('strong', { text: safeMetric(row.yoy_change_rate, 'percent', '去年无数据') })) : null,
     );
     facts.append(
-      metricPair('\u8bbf\u5ba2\u6570', row.visitors, row.prev_visitors, 'number'),
-      metricPair('\u652f\u4ed8\u8f6c\u5316\u7387', row.conversion, row.prev_conversion, 'percent'),
-      metricPair('\u5ba2\u5355\u4ef7', row.aov, row.prev_aov, 'money'),
-      metricPair('\u63a8\u5e7f\u82b1\u8d39', row.ad_spend, row.prev_ad_spend, 'money'),
-      metricPair('\u9000\u6b3e\u7387', row.refund_rate, row.prev_refund_rate, 'percent'),
+      metricPair('\u8bbf\u5ba2\u6570', row.visitors, yoyMode ? row.yoy_visitors : row.prev_visitors, 'number'),
+      metricPair('\u652f\u4ed8\u8f6c\u5316\u7387', row.conversion, yoyMode ? row.yoy_conversion : row.prev_conversion, 'percent'),
+      metricPair('\u5ba2\u5355\u4ef7', row.aov, yoyMode ? row.yoy_aov : row.prev_aov, 'money'),
+      metricPair('\u63a8\u5e7f\u82b1\u8d39', row.ad_spend, yoyMode ? row.yoy_ad_spend : row.prev_ad_spend, 'money'),
+      metricPair('\u9000\u6b3e\u7387', row.refund_rate, yoyMode ? row.yoy_refund_rate : row.prev_refund_rate, 'percent'),
     );
     const evidence = h('ul', { class: 'pr-diagnostic-evidence' },
-      h('li', { text: withDelta
-        ? `系统依据：本期销售额 ${safeMetric(row.gsv, 'money')}，上期销售额 ${safeMetric(row.prev_gsv, 'money', '不可判断')}，变化比例 ${rate === null ? '不可判断' : `${(rate * 100).toFixed(2)}%`}`
-        : `系统依据：本期销售额 ${safeMetric(row.gsv, 'money')}，在当前返回的销售 TOP 列表中排名靠前` }),
+      h('li', { text: yoyMode
+        ? `系统依据：本期销售额 ${safeMetric(row.gsv, 'money')}，去年同期销售额 ${safeMetric(row.yoy_gsv, 'money', '去年无数据')}，同比变化比例 ${safeMetric(row.yoy_change_rate, 'percent', '去年无数据')}`
+        : withDelta
+          ? `系统依据：本期销售额 ${safeMetric(row.gsv, 'money')}，上期销售额 ${safeMetric(row.prev_gsv, 'money', '不可判断')}，变化比例 ${rate === null ? '不可判断' : `${(rate * 100).toFixed(2)}%`}`
+          : `系统依据：本期销售额 ${safeMetric(row.gsv, 'money')}，在当前返回的销售 TOP 列表中排名靠前` }),
       h('li', { text: '当前上下文未提供完整的访客、转化、客单价拆解，系统不直接推断具体原因。' }),
     );
     const evidenceItems = evidence.querySelectorAll('li');
@@ -445,8 +451,8 @@
     form.append(
       !productId ? actionSelect('关联商品', 'product_id', '', [['', '请选择真实商品'], ...productOptions], true) : null,
       !productId ? h('p', { class: 'pr-action-form__hint', text: productOptions.length ? '拆因线索是流量/付费层级事实，请选择要落地的真实商品；系统不会自动虚构商品 ID。' : '当前没有可选商品，暂不能创建商品级动作。' }) : null,
-      actionField('动作目的', 'purpose_note', 'textarea', diagnosisSource?.clue || (withDelta ? `${row.title || row.product_id} 销售额下滑，需制定恢复动作` : `${row.title || row.product_id} 销售贡献跟进`), true),
-      actionField('动作类型', 'action_type', 'text', withDelta ? '排查并改善商品表现' : '维护销售表现', true),
+      actionField('动作目的', 'purpose_note', 'textarea', diagnosisSource?.clue || (yoyMode ? `${row.title || row.product_id} 同比去年同期下滑，需制定恢复动作` : withDelta ? `${row.title || row.product_id} 销售额下滑，需制定恢复动作` : `${row.title || row.product_id} 销售贡献跟进`), true),
+      actionField('动作类型', 'action_type', 'text', (withDelta || yoyMode) ? '排查并改善商品表现' : '维护销售表现', true),
       actionField('动作详情', 'action_detail', 'textarea', '', true),
       h('div', { class: 'pr-action-form__grid' },
         actionSelect('\u76ee\u6807\u6307\u6807', 'target_metric', 'payment_amount', [
@@ -709,16 +715,18 @@
     ['new_buyer_share', '新客占比', 'percent'],
     ['roi', '投产', 'decimal'],
     ['ad_spend', '推广花费', 'money'],
-    ['ad_ratio', '费比', 'percent'],
+    ['net_expense_ratio', '净费比', 'percent'],
   ];
   // 涨跌配色方向：这些指标「越低越好」，其余越高越好。与后端 METRIC_DEFS 的
   // lower_better 保持一致（费比/单次付费访客成本/退款类）。
-  const BREAKDOWN_LOWER_BETTER = new Set(['ad_ratio', 'net_expense_ratio', 'paid_cpc', 'refund_ratio', 'refund_amount']);
+  const BREAKDOWN_LOWER_BETTER = new Set(['net_expense_ratio', 'paid_cpc', 'refund_ratio', 'refund_amount']);
 
   // 单元格「值 + 变化率次行」：不加宽列，纵向放一行小字。
   // 变化率只在基线可比且有变化率时才渲染；基线缺该段数据时整格留白，
   // 避免出现「-100%」这类伪事实，也避免满屏「不可比」噪声。
-  function metricDeltaSpan(key, delta, lowerBetter) {
+  // 每个变化率自带「环比/同比」前缀：同一格里可能只有一个槽位（基线缺数时
+  // 另一槽位整行消失），只靠「上=环比 下=同比」的图例读位置会读错基线段。
+  function metricDeltaSpan(key, delta, lowerBetter, slotLabel) {
     if (!delta || delta.comparable === false) return null;
     if (delta.change === null || delta.change === undefined) return null;
     const good = window.MetricPolarity
@@ -726,19 +734,23 @@
       : null;
     const cls = good === null ? 'pr-cell-delta' : `pr-cell-delta ${good ? 'is-up' : 'is-down'}`;
     const text = `${delta.change > 0 ? '+' : ''}${delta.change}%`;
-    return h('span', { class: cls, text });
+    return h('span', { class: cls },
+      slotLabel ? h('span', { class: 'pr-cell-delta__tag', text: slotLabel }) : null,
+      h('span', { text }));
   }
 
   // 一个单元格可同时带环比与同比两个变化率：单看环比会被周内节奏（周末/大促日）
   // 误导，单看同比又会掩盖近期动作效果，两个基线并排才有判断力。
   // delta 是两级结构 {mom: {指标: {...}}, yoy: {指标: {...}}}，两个槽位各自独立，
   // 缺哪个就只少那一行。
-  function valueWithDelta(value, format, key, delta, lowerBetter) {
+  function valueWithDelta(value, format, key, delta, lowerBetter, labels) {
     const main = value === null || value === undefined || Number.isNaN(Number(value))
       ? '--'
       : formatValue(value, format);
+    const tagOf = labels || {};
     const spans = ['mom', 'yoy']
-      .map((slot) => metricDeltaSpan(key, delta && delta[slot] ? delta[slot][key] : null, lowerBetter))
+      .map((slot) => metricDeltaSpan(
+        key, delta && delta[slot] ? delta[slot][key] : null, lowerBetter, tagOf[slot]))
       .filter(Boolean);
     if (!spans.length) return main;
     return h('div', { class: 'pr-cell-stack' },
@@ -746,14 +758,21 @@
       h('div', { class: 'pr-cell-deltas' }, ...spans));
   }
 
-  // 分解表的两个对比槽位标签与 KPI 卡同源（环比可能是「对比」自选周期）。
-  function breakdownDeltaLabels() {
+  // 分解表的两个对比槽位标签与 KPI 卡同源。
+  // 注意槽位名与口径不是固定对应：compare=yoy 时后端只下发 mom 槽位，装的正是
+  // 去年同期那条基线；compare=none 时只下发 yoy 槽位；compare=custom 时 mom
+  // 槽位装的是自选周期。所以标签必须按 compare.mode 推，不能把 mom 一律写成
+  // 「环比」，也不要把不存在的槽位留个无名条目（靠位置猜基线会读错）。
+  function compareSlotLabels() {
     const compare = (state.context && state.context.compare) || {};
-    const mom = compare.mode && compare.mode !== 'none'
-      ? (compare.short_label || '环比')
-      : null;
-    const yoy = compare.mode === 'yoy' ? null : '同比';
-    return { mom, yoy };
+    const mode = compare.mode;
+    if (mode === 'yoy') return { mom: '同比', yoy: null };
+    if (!mode || mode === 'none') return { mom: null, yoy: '同比' };
+    return { mom: mode === 'custom' ? '对比' : '环比', yoy: '同比' };
+  }
+
+  function breakdownDeltaLabels() {
+    return compareSlotLabels();
   }
 
   function breakdownTable(breakdown) {
@@ -768,7 +787,7 @@
         numeric: true,
         render: (value, row) => valueWithDelta(
           value, format, key, row && row.delta ? row.delta : null,
-          BREAKDOWN_LOWER_BETTER.has(key)),
+          BREAKDOWN_LOWER_BETTER.has(key), labels),
       })),
     ];
     const rows = breakdown.rows.map((row) => ({ label: row.label, ...(row.metrics || {}), delta: row.delta }));
@@ -780,9 +799,11 @@
     // 同比/环比默认同时给出：单看环比容易被周内节奏（周末/大促日）误导，
     // 单看同比又会掩盖近期动作效果，两个基线并排才有判断力。
     if (!hasDelta) return h('div', { class: 'pr-breakdown-table-wrap' }, table);
+    // 图例只说明配色与留白规则，基线名称已写进每个变化率前缀（基线只有一条时
+    // 靠位置猜哪行是同比会读错）。
     const legend = h('p', {
       class: 'pr-table-legend',
-      text: `单元格下方小字：上=较${labels.mom || '上期'}、下=较${labels.yoy || '去年同期'}（变化率；基线缺该段数据时留白）。`,
+      text: `单元格下方小字为变化率，前缀标出对比基线（${[labels.mom, labels.yoy].filter(Boolean).join(' / ')}）；基线缺该段数据时留白，不显示 0。`,
     });
     return h('div', { class: 'pr-breakdown-table-wrap' }, table, legend);
   }
@@ -909,7 +930,7 @@
     const salesChange = change('net_sales');
     const profitChange = change('profit');
     const anomalies = (context?.anomalies || []).filter((item) => item.level === 'danger' || item.level === 'warning');
-    const adAnomaly = anomalies.find((item) => /费比|投放|推广/.test(String(item.label || '')));
+    const adAnomaly = anomalies.find((item) => /净费比|费比|投放|推广/.test(String(item.label || '')));
     const products = context?.products || {};
     const listOf = (...keys) => keys.flatMap((key) => {
       const value = products[key];
@@ -918,7 +939,7 @@
     const issueProduct = listOf('problem_items', 'decline', 'loss', 'paid', 'new_paid')[0];
     const ads = context?.ads || {};
     const directRoi = ads.direct_roi ?? ads.current?.direct_roi;
-    const adRatioDelta = ads.delta?.ad_ratio_delta_pt;
+    const adRatioDelta = ads.delta?.net_expense_ratio_delta_pt;
     const build = (label, title, detail, tone, action) => h('article', { class: `pr-insight-card is-${tone || 'neutral'}` },
       h('div', { class: 'pr-insight-card__head' }, h('span', { class: 'pr-insight-card__label', text: label }),
         tone && tone !== 'neutral' ? stateTag(tone === 'danger' ? '需处理' : tone === 'good' ? '机会' : '关注', tone === 'danger' ? 'warning' : tone) : null),
@@ -940,7 +961,7 @@
     const adProblem = has(directRoi) && Number(directRoi) < 1;
     const opportunityTitle = adOpportunity ? '投放具备放量机会' : adProblem ? '投放优先降费复核' : '先验证再调整预算';
     const opportunityDetail = has(directRoi)
-      ? `直接投产 ${formatValue(directRoi, 'decimal')}${has(adRatioDelta) ? `，费比环比 ${adRatioDelta > 0 ? '+' : ''}${Number(adRatioDelta).toFixed(2)}pt` : ''}。`
+      ? `直接投产 ${formatValue(directRoi, 'decimal')}${has(adRatioDelta) ? `，净费比环比 ${adRatioDelta > 0 ? '+' : ''}${Number(adRatioDelta).toFixed(2)}pt` : ''}。`
       : '推广效率数据不足，先补齐渠道或单品归因后再做预算动作。';
     // 最大问题的证据来源不同，跳转也应不同：优先广告/货品对应板块；
     // 只有没有明确对象时才回退到拆因总览。
@@ -1006,7 +1027,7 @@
     ['aov', '客单价（元）', 'money'],
     ['refund_rate', '退款率', 'percent'],
     ['ad_spend', '推广花费（元）', 'money'],
-    ['ad_ratio', '费比', 'percent'],
+    ['net_expense_ratio', '净费比', 'percent'],
     ['operating_profit', '经营利润（元）', 'money'],
     ['profit_rate', '利润率', 'percent'],
   ];
@@ -1166,12 +1187,12 @@
   }
 
   /** 问题单品聚合清单（对齐 XMind「问题单品分析」）：
-   *  跨榜去重（下滑/亏损/高费比），每行标注来源榜单，可直接生成运营动作。
+   *  跨榜去重（下滑/亏损/高净费比），每行标注来源榜单，可直接生成运营动作。
    */
   function problemItemsPanel(problemItems) {
     const items = problemItems || [];
     if (!items.length) {
-      return analysisPanel('问题单品清单', '跨榜合并去重（下滑 / 亏损 / 高费比且 销售额占比>1%），从看数到生成动作的最短路径。',
+      return analysisPanel('问题单品清单', '跨榜合并去重（下滑 / 亏损 / 高净费比且 销售额占比>1%），从看数到生成动作的最短路径。',
         null, '本期没有命中问题条件的商品。');
     }
     const rows = items.map((row) => {
@@ -1205,7 +1226,7 @@
         { key: '_share', label: '销售额占比', numeric: true, render: (value) => value === null ? '--' : `${(value * 100).toFixed(1)}%` },
         { key: 'operating_profit', label: '经营利润', numeric: true, render: (value) => safeMetric(value, 'money') },
         { key: 'ad_spend', label: '推广花费', numeric: true, render: (value) => safeMetric(value, 'money') },
-        { key: 'ad_ratio', label: '费比', numeric: true, render: (_value, item) => item.gsv && item.ad_spend ? safeMetric(item.ad_spend / item.gsv, 'percent') : '--' },
+        { key: 'net_expense_ratio', label: '净费比', numeric: true, render: (_value, item) => item.net_sales && item.ad_spend ? safeMetric(item.ad_spend / item.net_sales, 'percent') : '--' },
         { key: '_action', label: '操作', className: 'pr-table__action', render: (value) => value },
       ],
       rows,
@@ -1213,7 +1234,7 @@
     // 宽表（8 列 + 长标题）包横向滚动，避免在两列网格的窄栏里被挤成竖排。
     const scroll = h('div', { class: 'pr-table-scroll' }, table);
     return analysisPanel('问题单品清单',
-      `跨榜合并去重（下滑 / 亏损 / 费比>30% 且 销售额占比>1%），共 ${items.length} 个商品待处理。`,
+      `跨榜合并去重（下滑 / 亏损 / 净费比>30% 且 销售额占比>1%），共 ${items.length} 个商品待处理。`,
       scroll, null);
   }
 
@@ -1309,11 +1330,19 @@
     const structureBody = categoryStructure.length
       ? summaryTable([
         { key: 'category', label: '类目（展开完整路径）', render: (value) => categoryName(value) },
-        numericColumn('net_sales', '净销售额', (value) => formatValue(value, 'money')),
-        numericColumn('share', '占比', dimensionPercent),
+        numericColumn('net_sales', '净销售额', (value, row) => categoryDeltaCell(value, row, 'money', [
+          ['环比', row.mom_change_rate, 'percent'],
+          ['同比', row.yoy_change_rate, 'percent'],
+        ])),
+        numericColumn('share', '占比', (value, row) => categoryDeltaCell(value, row, 'percent', [
+          ['环比', row.mom_share_pt, 'pt'],
+          ['同比', row.yoy_share_pt, 'pt'],
+        ])),
       ], categoryStructure)
       : null;
     // 分层沿用销售额口径；类目沿用净销售额口径，不混用分母。
+    // 「投放目标」是该档的费比上限（费比 = 花费 ÷ 成交额；引流/潜力 40%、利润 20%、动销 5%）。
+    // 分母是成交额不是净销售额，别和本页其他「净费比」指标混着比。
     const segments = (info.segment_stats || []).filter((row) => row.count);
     const segmentsBody = segments.length
       ? summaryTable([
@@ -1321,7 +1350,15 @@
         numericColumn('count', '款数', (value) => formatValue(value, 'number')),
         numericColumn('gsv', '销售额', (value) => formatValue(value, 'money')),
         numericColumn('gsv_share', '占比', dimensionPercent),
+        numericColumn('target_cap', '投放目标', (value) => (
+          value === null || value === undefined ? '--' : `≤ ${formatValue(value, 'number')}%`
+        )),
       ], segments)
+      : null;
+    const segmentNote = segments.length
+      ? '引流=日均净销>900且连带率>25%且复购5-10%；潜力=飞书在册款扣除引流款；'
+        + '利润=日均成交额≥150；动销=30天有动销；滞销/季节待发=30天无动销。'
+        + '「投放目标」是分档后的费比上限（花费÷成交额），不参与分档。'
       : null;
     const lifecycle = info.lifecycle_distribution;
     const lifecycleMoney = (value) => value === null || value === undefined ? '--' : formatValue(value, 'money');
@@ -1344,7 +1381,7 @@
       '先看规模、分层和类目结构；完整矩阵保留在商品专页。',
       h('div', { class: 'pr-materials' },
         materialBlock('货品规模', h('div', { class: 'pr-target' }, ...items)),
-        segmentsBody ? materialBlock('产品分层（本期）', segmentsBody) : null,
+        segmentsBody ? materialBlock('产品分层（本期）', segmentsBody, null, segmentNote) : null,
         structureBody ? materialBlock('净销售额结构 TOP5', structureBody) : materialBlock('净销售额结构 TOP5', null, '本期没有类目可归的数据。'),
         materialBlock('生命周期分布（当前阶段）', lifecycleBody,
           (lifecycle && lifecycle.error) || '生命周期数据尚未接入或暂不可用。',
@@ -1355,6 +1392,35 @@
 
   function dimensionPercent(value) {
     return value === null || value === undefined ? '--' : `${(Number(value) * 100).toFixed(1)}%`;
+  }
+
+  /** 类目结构单元格：主值 + 环比/同比小字（结构与本期汇总表一致，都用 pr-cell-stack）。
+   *
+   *  deltas 是 [标签, 值, 单位] 三元组；单位 pt 表示百分点（占比差），percent 表示
+   *  变化率。两者语义不同，绝不互相回填：占比掉了 2pt 不等于掉了 2%。
+   *  值为 null 时那一行不渲染，而不是写 0——「去年这个类目没有」和「今年没变化」
+   *  是两件事，写 0 会直接把前者误导成后者。
+   */
+  function categoryDeltaCell(value, row, format, deltas) {
+    const main = value === null || value === undefined ? '--' : formatValue(value, format);
+    const spans = (deltas || [])
+      .filter(([, change]) => change !== null && change !== undefined)
+      .map(([label, change, unit]) => {
+        const good = window.MetricPolarity
+          ? window.MetricPolarity.isGood(unit === 'pt' ? 'share_of_gsv' : 'net_sales', change)
+          : null;
+        const cls = good === null ? 'pr-cell-delta' : `pr-cell-delta ${good ? 'is-up' : 'is-down'}`;
+        const text = unit === 'pt'
+          ? `${change > 0 ? '+' : ''}${(change * 100).toFixed(2)}pt`
+          : `${change > 0 ? '+' : ''}${(change * 100).toFixed(1)}%`;
+        return h('span', { class: cls },
+          h('span', { class: 'pr-cell-delta__tag', text: label }),
+          h('span', { text }));
+      });
+    if (!spans.length) return main;
+    return h('div', { class: 'pr-cell-stack' },
+      h('span', { class: 'pr-cell-value', text: main }),
+      h('div', { class: 'pr-cell-deltas' }, ...spans));
   }
 
   function dimensionTable(items, type) {
@@ -1474,7 +1540,7 @@
       (name) => items.some((item) => (item.channels || {})[name]),
     );
     const noChannelScope = (data.missing_inputs || []).includes('promotion_product_channel_scope');
-    const head1 = [h('th', { rowspan: '2', text: '商品' }), h('th', { rowspan: '2', class: 'num', text: '花费' }), h('th', { rowspan: '2', class: 'num', text: '费比' })];
+    const head1 = [h('th', { rowspan: '2', text: '商品' }), h('th', { rowspan: '2', class: 'num', text: '花费' }), h('th', { rowspan: '2', class: 'num', text: '净费比' })];
     const head2 = [];
     groups.forEach((name) => head1.push(h('th', { colspan: '6', text: name })));
     groups.forEach(() => {
@@ -1492,7 +1558,7 @@
           }) : null,
           h('span', { class: 'pr-table__title-text', title: item.title || item.product_id, text: item.title || item.product_id })),
         cell(item.totals && item.totals.ad_spend, 'money'),
-        cell(item.totals && item.totals.ad_ratio, 'percent'),
+        cell(item.totals && item.totals.net_expense_ratio, 'percent'),
       );
       groups.forEach((name) => {
         const group = (item.channels || {})[name];
@@ -1508,7 +1574,7 @@
         h('tbody', null, ...body)));
     const hint = noChannelScope && !groups.length
       ? '本期没有「商品×渠道」明细（商品×渠道采集自 2026-08-20 起），因此只展示商品级合计；渠道拆分见上方「推广渠道拆解」。'
-      : '按推广花费排序的商品级投放指标；费比 = 花费 ÷ 归因成交，拉新成本 = 花费 ÷ 成交新客。';
+      : '按推广花费排序的商品级投放指标；净费比 = 花费 ÷ 净销售额，拉新成本 = 花费 ÷ 成交新客。';
     return analysisPanel('广告单品 TOP20 消耗', hint, table, null);
   }
 
@@ -2077,12 +2143,12 @@
       const month = Number(key.slice(5, 7));
       if (year && month) {
         const lastDay = new Date(year, month, 0).getDate();
-        const firstDow = new Date(year, month - 1, 1).getDay();
-        const w1End = Math.min(1 + ((7 - firstDow) % 7), lastDay);
+        // 与 _month_bounded_weeks 同口径：W1 = 1~8 日，之后每 8 天一段。
+        const w1End = Math.min(8, lastDay);
         buckets = [{ label: 'W1', start: `${key}-01`, end: `${key}-${String(w1End).padStart(2, '0')}` }];
         let cur = w1End + 1;
         while (cur <= lastDay) {
-          const wEnd = Math.min(cur + 6, lastDay);
+          const wEnd = Math.min(cur + 7, lastDay);
           buckets.push({ label: `W${buckets.length + 1}`, start: `${key}-${String(cur).padStart(2, '0')}`, end: `${key}-${String(wEnd).padStart(2, '0')}` });
           cur = wEnd + 1;
         }
@@ -2321,7 +2387,7 @@
     }
     // 核心指标前置（结果 + 流量转化），其余收进「更多指标」：
     // 14 项 KPI 墙会把六段复盘挤到三屏外，复盘页的首要动作是写结论不是看遍指标。
-    const CORE_KEYS = ['gsv', 'net_sales', 'visitors', 'conversion', 'buyers', 'aov', 'ad_spend', 'ad_ratio'];
+    const CORE_KEYS = ['gsv', 'net_sales', 'visitors', 'conversion', 'buyers', 'aov', 'ad_spend', 'net_expense_ratio'];
     const core = metrics.items.filter((item) => CORE_KEYS.includes(item.key));
     const rest = metrics.items.filter((item) => !CORE_KEYS.includes(item.key));
     core.forEach((item) => {
@@ -2725,12 +2791,12 @@
     push('投产比', formatValue(ads.current.roi, 'decimal'));
     // 汇总层直接 ROI（XMind「广告-汇总：增加直接 ROI」）：直接成交 ÷ 花费，同源口径。
     push('直接投产', formatValue(ads.direct_roi, 'decimal'));
-    push('费比', formatValue(ads.current.ad_ratio, 'percent'));
+    push('净费比', formatValue(ads.current.net_expense_ratio, 'percent'));
     if (cmp && ads.delta && ads.delta.ad_spend_change !== undefined) push(`${cmp}花费变化`, `${ads.delta.ad_spend_change > 0 ? '+' : ''}${ads.delta.ad_spend_change}%`);
     if (cmp && ads.delta && ads.delta.direct_roi_delta !== undefined) push(`${cmp}直接投产变化`, `${ads.delta.direct_roi_delta > 0 ? '+' : ''}${ads.delta.direct_roi_delta}`);
-    if (cmp && ads.delta && ads.delta.ad_ratio_delta_pt !== undefined) push(`${cmp}费比变化`, `${ads.delta.ad_ratio_delta_pt > 0 ? '+' : ''}${ads.delta.ad_ratio_delta_pt}pt`);
+    if (cmp && ads.delta && ads.delta.net_expense_ratio_delta_pt !== undefined) push(`${cmp}净费比变化`, `${ads.delta.net_expense_ratio_delta_pt > 0 ? '+' : ''}${ads.delta.net_expense_ratio_delta_pt}pt`);
     const directRoi = ads.direct_roi ?? ads.current.direct_roi;
-    const adRatioDelta = ads.delta && ads.delta.ad_ratio_delta_pt;
+    const adRatioDelta = ads.delta && ads.delta.net_expense_ratio_delta_pt;
     let decisionTone = 'neutral';
     let decisionTitle = '先验证再调整预算';
     let decisionDetail = '当前推广效率数据不足，先补齐渠道或单品归因。';
@@ -2738,15 +2804,15 @@
       if (Number(directRoi) < 1) {
         decisionTone = 'danger';
         decisionTitle = '建议优先降费 / 收缩低效投放';
-        decisionDetail = `直接投产 ${formatValue(directRoi, 'decimal')}，先检查低效计划与高费比单品；预算调整需结合库存和毛利确认。`;
+        decisionDetail = `直接投产 ${formatValue(directRoi, 'decimal')}，先检查低效计划与高净费比单品；预算调整需结合库存和毛利确认。`;
       } else if (Number(directRoi) >= 2 && !(Number(adRatioDelta) > 0.03)) {
         decisionTone = 'good';
         decisionTitle = '可从高效计划中小步放量';
-        decisionDetail = `直接投产 ${formatValue(directRoi, 'decimal')}，建议优先放量高直接投产计划，观察转化与费比变化。`;
+        decisionDetail = `直接投产 ${formatValue(directRoi, 'decimal')}，建议优先放量高直接投产计划，观察转化与净费比变化。`;
       } else {
         decisionTone = 'warning';
         decisionTitle = '保持投放，先做结构优化';
-        decisionDetail = `直接投产 ${formatValue(directRoi, 'decimal')}${adRatioDelta !== undefined ? `，费比变化 ${Number(adRatioDelta) > 0 ? '+' : ''}${Number(adRatioDelta).toFixed(2)}pt` : ''}，先优化计划结构再扩预算。`;
+        decisionDetail = `直接投产 ${formatValue(directRoi, 'decimal')}${adRatioDelta !== undefined ? `，净费比变化 ${Number(adRatioDelta) > 0 ? '+' : ''}${Number(adRatioDelta).toFixed(2)}pt` : ''}，先优化计划结构再扩预算。`;
       }
     }
     const blocks = [
@@ -2766,6 +2832,17 @@
         '渠道数据来自计划粒度，不带商品映射，无法按当前品类过滤；切回「全部品类」可查看全店渠道拆分。'));
     } else if (channelGroups.length) {
       const shareText = (value) => (value === null || value === undefined ? '--' : `${(value * 100).toFixed(1)}%`);
+      // 未归因残差行：品类口径下渠道只覆盖有商品级明细的推广，缺口单列一行，
+      // 读者把「成交占比」列加起来才能核对到 100%。全店口径一般无缺口。
+      const unattributed = channelTotals.unattributed_payment
+        ? {
+          name: '未归因（多商品计划）',
+          ad_spend: channelTotals.unattributed_spend ?? null,
+          attributed_payment: channelTotals.unattributed_payment,
+          payment_share: channelTotals.unattributed_payment_share ?? null,
+          rowType: 'muted',
+        }
+        : null;
       // 指标列对齐 XMind「渠道拆解」：花费占比/投产/直接投产/加购/拉新/新客占比。
       const cols = [
         ['spend_share', '花费占比', (group) => shareText(group.spend_share)],
@@ -2780,6 +2857,7 @@
       ];
       const table = h('div', { class: 'pr-breakdown-table-wrap' }, window.TmallUI.table({
         tableClass: 'pr-table pr-breakdown-table',
+        rowClassName: (row) => (row && row.rowType === 'muted' ? 'pr-table__row--muted' : ''),
         columns: [
           { key: 'name', label: '渠道' },
           { key: 'ad_spend', label: '花费', numeric: true, render: (value) => formatValue(value, 'money') },
@@ -2791,12 +2869,17 @@
             render: (_value, group) => group ? render(group) : '--',
           })),
         ],
-        rows: channelGroups,
+        rows: channelGroups.concat(unattributed ? [unattributed] : []),
       }));
-      // 按品类口径的全站推广只含「计划只绑 1 个商品」的精确归因部分（多商品计划无
-      // 商品级明细）→ 成交占比不适用，必须说明，别让「--」被当成 0。
+      // 按品类口径的行只覆盖「creative 明细 + 计划只绑 1 个商品的精确归因」；
+      // 多商品全站计划无商品级明细 → 以「未归因」行补齐，占比仍可合计到 100%。
+      const unattributedShare = channelTotals.unattributed_payment_share;
       const sourceNote = channelPartial
-          ? `按品类口径，覆盖 ${channelGroups.map((g) => g.name).join(' / ')}；全站推广仅含「计划只绑 1 个商品」的精确归因部分，成交占比不适用（切「全部品类」看全店口径）。`
+          ? `按品类口径，覆盖 ${channelGroups.map((g) => g.name).join(' / ')}；`
+            + '全站推广仅含「计划只绑 1 个商品」的精确归因部分，多商品计划无商品级明细，'
+            + '差额单列为「未归因」——各渠道成交占比是**下界**，分母为品类推广成交总额'
+            + (unattributedShare ? `（未归因占 ${(unattributedShare * 100).toFixed(1)}%）` : '')
+            + '。切「全部品类」可看全店口径。'
         : channelTotals.source === 'campaign_month'
           ? '渠道行来自月度汇总（该周期没有日粒度渠道数据）。'
           : `渠道行覆盖 ${channelTotals.sample_days} 天日粒度数据。`;
@@ -2871,7 +2954,7 @@
     const cols = [
       ['ad_spend', '花费', 'money'],
       ['attributed_payment', '成交', 'money'],
-      ['ad_ratio', '费比', 'percent'],
+      ['net_expense_ratio', '净费比', 'percent'],
       ['roi', '总投产', 'decimal'],
       ['direct_roi', '直接投产', 'decimal'],
       ['cart_cost', '加购成本', 'money'],
@@ -2908,6 +2991,15 @@
     });
   }
 
+  // 本期汇总的维度分组：19 列挤一张表横向必须滚动，按维度切表，每张都在一屏内。
+  // 分组元数据由后端 base_groups 下发（列定义只有一份），这里的 FALLBACK 只用于
+  // 后端尚未升级时的老响应，保证不整块消失。推广花费/净费比归「销售与利润」——
+  // 费比是利润的直接扣减项；客单价/UV价值归「基础数据」——它们是访客与买家的派生比值。
+  const SUMMARY_GROUP_FALLBACK = [
+    { key: 'sales_profit', label: '销售与利润', keys: ['gsv', 'refund_amount', 'net_sales', 'profit', 'refund_ratio', 'ad_spend', 'net_expense_ratio'] },
+    { key: 'base', label: '基础数据', keys: ['visitors', 'buyers', 'new_buyers', 'new_buyer_share', 'conversion', 'aov', 'uv_value', 'cart_users', 'cart_rate', 'search_visitors', 'search_buyers', 'search_conversion'] },
+  ];
+
   function periodSummaryBlock(summary) {
     if (!summary) return null;
     const base = summary.base || {};
@@ -2919,52 +3011,68 @@
       ? '--'
       : formatValue(value, format);
 
-    // 1) 基础数据：本期整体一行（成交/退款/净销售/退款率/访客/买家/转化/客单…）
-    //    同比/环比不再另开表格：在每格值下方加一行小字变化率，宽度不变、扫一眼
-    //    就能看出「这一列是涨还是跌」，不必在两张表之间来回对列。
     const baseDelta = summary.base_delta || {};
-    const comparability = summary.base_comparability || {};
-    const momLabel = (comparability.mom && comparability.mom.comparable)
-      ? '较上期' : null;
-    const yoyLabel = (comparability.yoy && comparability.yoy.comparable)
-      ? '较去年同期' : null;
-    const baseTableColumns = [{ key: 'scope', label: '口径', rowHeader: true },
-      ...columns.map((col) => ({
-        key: col.key,
-        label: col.label,
-        numeric: true,
-        render: (value, row) => {
-          const main = cell(value, col.format);
-          const deltas = [];
-          [['mom', momLabel], ['yoy', yoyLabel]].forEach(([slot, label]) => {
-            const item = (baseDelta[slot] || {})[col.key];
-            if (!item || item.comparable === false) return;
-            if (item.change === null || item.change === undefined) return;
-            const good = window.MetricPolarity
-              ? window.MetricPolarity.isGood(col.key, item.change)
-              : null;
-            const cls = good === null ? 'pr-cell-delta' : `pr-cell-delta ${good ? 'is-up' : 'is-down'}`;
-            deltas.push(h('span', {
-              class: cls,
-              text: `${label} ${item.change > 0 ? '+' : ''}${item.change}%`,
-            }));
-          });
-          if (!deltas.length) return main;
-          return h('div', { class: 'pr-cell-stack' },
-            h('span', { class: 'pr-cell-value', text: main }),
-            h('div', { class: 'pr-cell-deltas' }, ...deltas));
-        },
-      }))];
-    const baseRow = [{ scope: `本期汇总（${summary.sample_days || 0}/${summary.period_days || '--'} 天）`, ...base }];
-    wrap.append(h('div', { class: 'pr-summary__section' },
-      h('p', { class: 'pr-summary__title', text: '基础数据' }),
-      summaryTable(baseTableColumns, baseRow),
-      (momLabel || yoyLabel)
-        ? h('p', {
-          class: 'pr-table-legend',
-          text: `每格下方小字为变化率：${[momLabel, yoyLabel].filter(Boolean).join('、')}（基线缺该段数据时留白，不显示 0）。`,
-        })
-        : null));
+    // 汇总表的基线标签同样按 compare.mode 推：compare=yoy 时只有 mom 槽位、
+    // 装的是去年同期；把它写成「较上期」就是错的。
+    const slotTags = compareSlotLabels();
+
+    // 一张维度表的列：值 + 环比/同比小字。同比环比不另开表 —— 在每格值下方
+    // 加一行小字，宽度不变、扫一眼就知道这列是涨还是跌。
+    function groupColumns(keys) {
+      const byKey = {};
+      columns.forEach((col) => { byKey[col.key] = col; });
+      return [
+        { key: 'scope', label: '口径', rowHeader: true },
+        ...keys.map((key) => byKey[key]).filter(Boolean).map((col) => ({
+          key: col.key,
+          label: col.label,
+          numeric: true,
+          render: (value) => {
+            const main = cell(value, col.format);
+            const deltas = [];
+            [['mom', slotTags.mom], ['yoy', slotTags.yoy]].forEach(([slot, tag]) => {
+              if (!tag) return;
+              const item = (baseDelta[slot] || {})[col.key];
+              if (!item || item.comparable === false) return;
+              if (item.change === null || item.change === undefined) return;
+              const good = window.MetricPolarity
+                ? window.MetricPolarity.isGood(col.key, item.change)
+                : null;
+              const cls = good === null ? 'pr-cell-delta' : `pr-cell-delta ${good ? 'is-up' : 'is-down'}`;
+              deltas.push(h('span', { class: cls },
+                h('span', { class: 'pr-cell-delta__tag', text: tag }),
+                h('span', { text: `${item.change > 0 ? '+' : ''}${item.change}%` })));
+            });
+            if (!deltas.length) return main;
+            return h('div', { class: 'pr-cell-stack' },
+              h('span', { class: 'pr-cell-value', text: main }),
+              h('div', { class: 'pr-cell-deltas' }, ...deltas));
+          },
+        })),
+      ];
+    }
+
+    const scopeLabel = `本期汇总（${summary.sample_days || 0}/${summary.period_days || '--'} 天）`;
+    const groups = (summary.base_groups && summary.base_groups.length)
+      ? summary.base_groups
+      : SUMMARY_GROUP_FALLBACK;
+    const legend = (slotTags.mom || slotTags.yoy)
+      ? h('p', {
+        class: 'pr-table-legend',
+        text: `每格下方小字为变化率，前缀标出对比基线（${[slotTags.mom, slotTags.yoy].filter(Boolean).join(' / ')}）；基线缺该段数据时留白，不显示 0。`,
+      })
+      : null;
+
+    // 1) 销售与利润 / 2) 基础数据：各一张独立表，避免横向滚动。
+    groups.forEach((group) => {
+      const cols = groupColumns(group.keys || []);
+      // 分组里一列都没匹配上时整张表跳过，不留一个只有「口径」列的空表。
+      if (cols.length <= 1) return;
+      wrap.append(h('div', { class: 'pr-summary__section' },
+        h('p', { class: 'pr-summary__title', text: group.label }),
+        summaryTable(cols, [{ scope: scopeLabel, ...base }])));
+    });
+    if (legend) wrap.append(legend);
 
     // 2) 广告汇总：按渠道看花费与投产（与广告段同一份 channel_totals）
     const adsChannels = summary.ads_channels || [];
@@ -2975,11 +3083,31 @@
           .map(([key, label, format]) => ({ key, label, numeric: true, render: (value) => cell(value, format) })),
       ];
       const adsRows = adsChannels.map((group) => ({ name: group.name || '--', ...group }));
+      // 合计行：花费用账单口径（含未归因），比率按「渠道已覆盖部分」的分子/分母
+      // 现算 —— 比率不能逐行相加求平均，否则小花费渠道会被等权放大。
+      const coveredSpend = adsChannels.reduce((sum, g) => sum + Number(g.ad_spend || 0), 0);
+      const coveredPayment = adsChannels.reduce((sum, g) => sum + Number(g.attributed_payment || 0), 0);
+      const coveredDirect = adsChannels.reduce((sum, g) => sum + Number(g.direct_payment || 0), 0);
+      const coveredNewBuyers = adsChannels.reduce((sum, g) => sum + Number(g.new_buyers || 0), 0);
+      const coveredCartAdds = adsChannels.reduce((sum, g) => sum + Number(g.cart_adds || 0), 0);
+      const ratio = (num, den) => (den ? num / den : null);
       // 渠道行只覆盖有计划级明细的推广，账单口径总花费通常更大。不把缺口摆出来，
       // 读者会把渠道加总当总花费、对不上账又无从解释。
       if (summary.ads_unattributed) {
         adsRows.push({ name: '未归因', ad_spend: summary.ads_unattributed, roi: null, direct_roi: null, new_cost: null, cart_cost: null, rowType: 'muted' });
-        adsRows.push({ name: '合计（账单口径）', ad_spend: summary.ads_total_spend, roi: null, direct_roi: null, new_cost: null, cart_cost: null, rowType: 'total' });
+      }
+      // 合计行无条件给：没有它，读者得自己把渠道行加起来才知道总量。
+      // 账单口径总花费缺失（无广告数据）时不画，避免出现一整行 --。
+      if (summary.ads_total_spend !== null && summary.ads_total_spend !== undefined) {
+        adsRows.push({
+          name: '合计（账单口径）',
+          ad_spend: summary.ads_total_spend,
+          roi: ratio(coveredPayment, coveredSpend),
+          direct_roi: ratio(coveredDirect, coveredSpend),
+          new_cost: ratio(coveredSpend, coveredNewBuyers),
+          cart_cost: ratio(coveredSpend, coveredCartAdds),
+          rowType: 'total',
+        });
       }
       wrap.append(h('div', { class: 'pr-summary__section' },
         h('p', { class: 'pr-summary__title', text: '广告汇总（按渠道）' }),
@@ -3032,7 +3160,7 @@
         if (summary.channel_partial) {
           hints.push('按品类口径渠道为部分覆盖：无花费的渠道（如「其他」）不占行，切换「全部品类」可看全店口径。');
         }
-        return materialBlock('本期汇总（基础数据 / 广告汇总 / 推广渠道汇总）',
+        return materialBlock('本期汇总（销售与利润 / 基础数据 / 广告汇总 / 推广渠道汇总）',
           periodSummaryBlock(summary), null, hints.join('　') || null);
       }
       case 'traffic': {
@@ -3040,13 +3168,34 @@
         const compare = context.compare || {};
         const compareAvailable = compare.mode !== 'none' && compare.available !== false;
         const dmpSource = traffic.source === 'dmp_shop_items';
+        const sycmShop = traffic.source === 'sycm_flow_source_daily';
+        const sycmItem = traffic.source === 'sycm_item_flow_source_daily';
         const covered = `流量覆盖 ${traffic.sample_days || 0}/${traffic.period_days || '--'} 天`;
         const hints = [covered];
+        // 降级链说明：源停采/窗口对不上时页面会换口径，必须让读者知道
+        // 「看到的不是原来那个数」，否则静默降级会被当成口径没变。
+        (traffic.fallback_notes || []).forEach((note) => hints.push(note));
         if (dmpSource) {
           // 达摩盘口径：商品级、按品类过滤；「自然」含搜索+推荐，故第四行是残差。
           hints.push(`口径：达摩盘单品访客（商品级，按当前品类过滤，快照末日 ${traffic.snapshot_end_date || '--'}）。`
             + '「自然」在平台口径下包含搜索与推荐，故第四行「其他自然」= 自然 − 搜索 − 推荐，四行互斥、占比合计 100%。');
           if (traffic.item_count) hints.push(`覆盖 ${traffic.item_count} 个在库商品。`);
+        } else if (sycmShop) {
+          // 店铺流量树：四行本就是互斥分区，但**没有商品维度**，无法跟随品类筛选。
+          hints.push('口径：生意参谋「店铺流量来源」渠道树（全店唯一访客，第一次访问来源）。'
+            + '搜索＝手淘搜索；推荐＝手淘推荐；付费＝广告流量整棵子树；'
+            + '其他自然＝平台流量 − 搜索 − 推荐。四行互斥，占比合计 100%。');
+          hints.push('注意：这是店铺级口径，**不受上方品类筛选影响**；按品类看请切到有单品流量数据的环境。');
+        } else if (sycmItem) {
+          // 单品流量树：可按品类过滤，但是 TOP 样本 + 多触点口径。
+          hints.push(`口径：生意参谋「单品流量来源」（第一次访问来源，`
+            + `${traffic.scope === 'category' ? '按当前品类过滤' : '全店'}）。`
+            + '搜索＝手淘搜索；推荐＝手淘推荐；付费＝效果/站外/内容/品牌广告；'
+            + '其他自然＝四行合计 − 搜索 − 推荐 − 付费。');
+          if (traffic.sample_items) {
+            hints.push(`该表只覆盖 TOP ${traffic.sample_items} 个单品，是多触点口径（同一访客可计入多个渠道），`
+              + '故占比以本表四行合计为分母，**不能与上方访客数对账**。');
+          }
         } else {
           // 缺失来源说明：BI 日快照不提供 recommend/paid/organic（其余来源留 NULL），
           // 只列 -- 不解释，读者会当成采集故障。这里点明是口径缺口，不是当天没流量。
@@ -3073,12 +3222,15 @@
             return sources.some((source) => source !== '下滑榜');
           });
         const declineItems = comparisonAvailable ? (products.decline || []) : [];
+        // 同比下滑榜不依赖 compare 选择：基线是去年同期，与切换环比基线无关。
+        const declineYoyItems = products.decline_yoy || [];
         const board = productColumns.productBoardPanel;
         const wrap = h('div', { class: 'pr-materials' });
         wrap.append(goodsSummaryPanel(products.summary, context.profit_structure) || materialBlock('货品汇总', null, '本期暂无货品数据。'));
         wrap.append(problemItemsPanel(comparableProblemItems));
         wrap.append(board('净销售额 TOP10', '按本期净销售额排序，先识别需要保住的核心商品。', products.top, 'top', '本期没有正向销售商品。'));
         wrap.append(board('下滑商品 TOP10', comparisonAvailable ? '按相对对比周期销售额变化排序，作为异常诊断入口。' : '当前未选择对比周期，不展示下滑判断。', declineItems, 'decline', '缺少可比周期数据。'));
+        wrap.append(board('同比下滑商品 TOP10', '按本期与去年同期销售额的变化排序；与上方环比榜并列，环比受周内节奏影响大时看这一榜。', declineYoyItems, 'decline_yoy', '去年同期没有可比的销售记录。'));
         wrap.append(h('details', { class: 'pr-analysis-more' },
           h('summary', { class: 'pr-analysis-more__summary' },
             h('span', { text: '其他货品榜' }),
@@ -3122,15 +3274,20 @@
         const block = context.promotion_items || {};
         const items = block.items || [];
         if (!items.length) return materialBlock('广告单品 TOP20 消耗', null, '本期没有商品级推广数据。');
-        // 列对齐 XMind「广告-单品」：花费 / 费比 / 总投产 / 直接投产 / 加购成本 / 拉新成本 / 加购率。
+        // 列对齐 XMind「广告-单品」：花费 / 净费比 / 总投产 / 直接投产 / 加购成本 /
+        // 拉新成本 / 加购率 / 付费新客占比 / 引导潜客占比。
+        // 净费比 = 花费 ÷ 净销售额，与汇总表同口径；旧「费比 = 花费 ÷ 归因成交」
+        // 已全站下线，这里不能再混用。
         const cols = [
           ['ad_spend', '花费', 'money'],
-          ['ad_ratio', '费比', 'percent'],
+          ['net_expense_ratio', '净费比', 'percent'],
           ['roi', '总投产', 'decimal'],
           ['direct_roi', '直接投产', 'decimal'],
           ['cart_cost', '加购成本', 'money'],
           ['new_cost', '拉新成本', 'money'],
           ['cart_rate', '加购率', 'percent'],
+          ['new_buyer_share', '付费新客占比', 'percent'],
+          ['lead_potential_rate', '引导潜客占比', 'percent'],
         ];
         const hasChannels = items.some((item) => item.channels && Object.keys(item.channels).length);
         const head = h('tr', null,

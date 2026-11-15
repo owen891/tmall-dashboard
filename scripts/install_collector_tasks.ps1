@@ -12,7 +12,7 @@ param(
     [string]$ProjectRoot,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')]
     [string]$TaskPrefix = 'TmallDashboard',
-    [ValidateSet('Collect-Others','Collect-BI','Aggregate-Daily','Observability','DailyBackup','DevServer')]
+    [ValidateSet('Collect-Others','Collect-BI','Aggregate-Daily','Observability','DailyBackup','DevServer','NewItemImport')]
     [string[]]$TaskSuffixes = @('Collect-Others','Collect-BI','Aggregate-Daily','Observability','DailyBackup'),
     [string]$RunAsUser = '',
     [switch]$Enable,
@@ -28,7 +28,7 @@ $wrapper = Join-Path $ProjectRoot 'scripts\run_scheduled_task.ps1'
 if (-not $Remove -and -not (Test-Path -LiteralPath $wrapper -PathType Leaf)) {
     throw "Scheduled entry point not found: $wrapper"
 }
-$times = @{'Collect-Others'='09:30'; 'Collect-BI'='11:30'; 'Aggregate-Daily'='12:30'; 'Observability'='13:00'; 'DailyBackup'='03:00'}
+$times = @{'Collect-Others'='09:30'; 'Collect-BI'='11:30'; 'Aggregate-Daily'='12:30'; 'Observability'='13:00'; 'DailyBackup'='03:00'; 'NewItemImport'='20:00'}
 foreach ($suffix in ($TaskSuffixes | Select-Object -Unique)) {
     $name = "$TaskPrefix-$suffix"
     $existing = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue

@@ -223,6 +223,56 @@ class PromotionApiTests(unittest.TestCase):
             self.assertEqual(response.status_code, 422)
             self.assertEqual(payload['code'], 'VALIDATION_ERROR')
 
+    # ---- 智效引擎四组列宽表：退款/利润/优先级（2026-11-11 重构） ----
+
+    def _seed_profit_row(self, conn, profit, refund=20.0, payment=200.0):
+        conn.execute(
+            "UPDATE daily_data SET refund_amount = ?, operating_profit = ?, gross_profit = ? "
+            "WHERE product_id = 'p1' AND date = '2026-04-01'",
+            (refund, profit, (profit or 0) * 1.2),
+        )
+        conn.commit()
+
+    def test_product_grain_exposes_refund_and_profit_columns(self):
+        with __import__('db').get_db(self.path) as conn:
+            self._seed_profit_row(conn, profit=45.5)
+        response = self.client.get('/api/promotion?start=2026-04-01&end=2026-04-01&group_by=product')
+        payload = response.get_json()
+        item = payload['data']['rows'][0]
+        summary = payload['data']['summary']
+        response.close()
+        self.assertEqual(item['link_refund_amount'], 20.0)
+        self.assertEqual(item['link_operating_profit'], 45.5)
+        # 比率按区间重算：20/200 = 10%，45.5/200 = 22.75%
+        self.assertEqual(item['refund_rate'], 0.1)
+        self.assertEqual(item['profit_rate'], 0.2275)
+        # 汇总行的比率是 SUM 分子/SUM 分母，不是行均值
+        self.assertEqual(summary['link_refund_amount'], 20.0)
+        self.assertEqual(summary['refund_rate'], 0.1)
+        self.assertEqual(summary['profit_rate'], 0.2275)
+        self.assertEqual(item['priority_level'], '低')
+
+    def test_loss_making_product_gets_high_priority(self):
+        with __import__('db').get_db(self.path) as conn:
+            self._seed_profit_row(conn, profit=-80.0)
+        response = self.client.get('/api/promotion?start=2026-04-01&end=2026-04-01&group_by=product')
+        item = response.get_json()['data']['rows'][0]
+        response.close()
+        self.assertEqual(item['priority_level'], '高')
+
+    def test_missing_profit_column_reports_missing_fields_not_zero(self):
+        # daily_data 行不写 operating_profit（列保持 NULL）——不能被当成 0 利润
+        response = self.client.get('/api/promotion?start=2026-04-01&end=2026-04-01&group_by=product')
+        payload = response.get_json()
+        item = payload['data']['rows'][0]
+        response.close()
+        self.assertIsNone(item['link_operating_profit'])
+        self.assertIsNone(item['profit_rate'])
+        self.assertIn('link_operating_profit', item['missing_fields'])
+        self.assertIn('profit_rate', item['missing_fields'])
+        # 利润缺失且花费不大 → 优先级「低」，不虚报风险
+        self.assertEqual(item['priority_level'], '低')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
