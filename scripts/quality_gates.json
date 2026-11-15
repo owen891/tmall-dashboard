@@ -377,6 +377,69 @@
       "condition": "non_windows_or_missing_powershell",
       "baseline_commit": "9089e50",
       "baseline_file_sha256": "17fa3b6402ce7e25291fe3038c80079a04658f5c583336bcf0e127d91e48fab0"
+    },
+    {
+      "nodeid_prefix": "tests/test_browser_lease.py",
+      "reason": "private collectors repo is not installed",
+      "condition": "private_collectors_missing",
+      "baseline_commit": "8c240aa",
+      "baseline_file_sha256": "150406dd5fcb2fcd9cb2d326cc7fd74a5803b43ae0859c8432da8048e8ad3a57"
+    },
+    {
+      "nodeid_prefix": "tests/test_collector_browser_launch.py",
+      "reason": "private collectors repo is not installed",
+      "condition": "private_collectors_missing",
+      "baseline_commit": "8c240aa",
+      "baseline_file_sha256": "243f0493b8092175cba1ad9b8e1fffe311bb67fed0f44c5263c636b81a618ea0"
+    },
+    {
+      "nodeid_prefix": "tests/test_display_layout.py",
+      "reason": "private collectors repo is not installed",
+      "condition": "private_collectors_missing",
+      "baseline_commit": "8c240aa",
+      "baseline_file_sha256": "1d1930eed7a84260cae3b9d4baaea290221b2ea206650548d64492cac26a4395"
+    },
+    {
+      "nodeid_prefix": "tests/test_ego_endpoint_contract.py",
+      "reason": "private collectors repo is not installed",
+      "condition": "private_collectors_missing",
+      "baseline_commit": "8c240aa",
+      "baseline_file_sha256": "b449e6966d1d356a9cd0fa04121b02f6eeae5070dc11bd97e41c0655656a700c"
+    },
+    {
+      "nodeid_prefix": "tests/test_ensure_collector_tabs.py",
+      "reason": "private collectors repo is not installed",
+      "condition": "private_collectors_missing",
+      "baseline_commit": "8c240aa",
+      "baseline_file_sha256": "b37bb87289f1c4aa5ae39a15c9789b69708788e39e4b2d0d0978fe98aa3adff5"
+    },
+    {
+      "nodeid_prefix": "tests/test_session_vault.py",
+      "reason": "private collectors repo is not installed",
+      "condition": "private_collectors_missing",
+      "baseline_commit": "8c240aa",
+      "baseline_file_sha256": "5a75c38328fd47613a4042145a85e966b100e21a8e7b3e1b08e6c8ac04f93fd4"
+    },
+    {
+      "nodeid_prefix": "tests/test_collect_batches.py::CollectorCoverageContractTests",
+      "reason": "private collectors repo is not installed",
+      "condition": "private_collectors_missing",
+      "baseline_commit": "8c240aa",
+      "baseline_file_sha256": "d379b302cb64df99bbecf5431dcb8f5e5c7a33cd841b6ff46270e2ef999c7ba4"
+    },
+    {
+      "nodeid_prefix": "tests/test_collection_recovery_contract.py::BrowserConfigurationTests",
+      "reason": "private collectors repo is not installed",
+      "condition": "private_collectors_missing",
+      "baseline_commit": "8c240aa",
+      "baseline_file_sha256": "a42952c2b48ed03e4ce8e9133e7482006585c542d064ac79fa6861505be01ea2"
+    },
+    {
+      "nodeid_prefix": "tests/test_core_tracking_api.py::CoreTrackingApiTests",
+      "reason": "private collectors repo is not installed",
+      "condition": "private_collectors_missing",
+      "baseline_commit": "8c240aa",
+      "baseline_file_sha256": "881c1b8f732b8ebecc7e9cf4c9e6578f44ae83b5d36512d7f62b45ceabac3dcf"
     }
   ]
 }

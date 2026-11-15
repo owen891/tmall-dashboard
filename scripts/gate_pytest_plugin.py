@@ -14,7 +14,10 @@ def allowed_existing_skip(nodeid, reason):
     # 显式 utf-8：中文 Windows 的 locale 编码是 GBK，清单含非 ASCII 会解码失败。
     manifest = json.loads(Path(__file__).with_name('quality_gates.json').read_text(encoding='utf-8'))
     for entry in manifest.get('existing_skip_allowlist', []):
-        if entry['nodeid'] != nodeid or entry['reason'] != reason:
+        prefix = entry.get('nodeid_prefix')
+        if entry.get('nodeid') != nodeid and not (prefix and nodeid.startswith(prefix)):
+            continue
+        if entry['reason'] != reason:
             continue
         if entry['condition'] == 'non_windows_or_missing_powershell':
             return sys.platform != 'win32' or shutil.which('powershell.exe') is None
@@ -29,6 +32,9 @@ def allowed_existing_skip(nodeid, reason):
             required = manifest.get('private_python_modules') or []
             # 任一私有模块缺失即视为「公开 checkout 环境」，允许该 skip。
             return any(not (root / item).is_file() for item in required)
+        if entry['condition'] == 'private_collectors_missing':
+            root = Path(__file__).resolve().parents[1]
+            return not (root / 'collectors').is_dir()
         if entry['condition'] == 'external_sycm_source_missing':
             return not Path(os.environ.get(
                 'TMALL_SYCM_ITEM_FLOW_COLLECTOR',
