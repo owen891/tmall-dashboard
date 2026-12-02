@@ -1,19 +1,20 @@
 ﻿# 每日轻量备份：只备不可重建的小表（products / app_settings / 映射 / 目标等）
 # 用法: .\run_light_backup.ps1
-#       .\run_light_backup.ps1 -KeepDays 14
+#       .\run_light_backup.ps1 -KeepDays 7
 #
 # 为什么不再每日全库备份（2026-10-29 决策）：
 #   主库 22.35 GiB，其中 fact_field_lineage 3414 万行占 75%。全库日备 = 每代 22 GiB，
 #   而 SAFE-01 的保留下限是 3 代 → 常态占用 66 GiB（实测 F 盘 71G + E 盘 44G = 115G）。
 #   用 115G 去保护一个 99% 可重采的库并不划算：真正不可重建的只有 products（1 万行）、
 #   app_settings（18 行）这类小表，压完约 90 MB。
+#   2026-11-16：保留天数由 14 收紧到 7（7 x ~95MB ≈ 0.65GB 常态占用）。
 #   需要整库回滚点时的正确做法是「写前快照」（聚合/回填脚本已自带），而不是每日全量。
 #
 # 解释器走 resolve_runtime.ps1（TMALL_COLLECT_PYTHON → data/runtime.json → .venv），
 # 与采集/聚合链保持同一套解析，避免 .venv 被清理后备份静默失效。
 
 param(
-    [int]$KeepDays = 14,
+    [int]$KeepDays = 7,
     [string]$OutputDir = ''
 )
 

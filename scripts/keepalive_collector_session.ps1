@@ -112,7 +112,7 @@ if (-not $NoLease) {
             $env:TMALL_BROWSER_LEASE_TOKEN = $leaseToken
         } else {
             Write-Log "采集浏览器被其它项目占用（$($lease.Code)），本轮跳过，下一轮再试。" 'SKIP'
-            exit 0
+            exit 75
         }
     } catch {
         Write-Log "浏览器租约不可用，按无租约继续: $($_.Exception.Message)" 'WARN'

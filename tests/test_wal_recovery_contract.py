@@ -163,7 +163,12 @@ class WalRecoveryContractTests(unittest.TestCase):
                 preflight.run_recovery_drill(self.source)
         self.assertEqual(self.writer.execute('SELECT sum(amount) FROM sentinel').fetchone()[0], 300)
 
-    def test_three_generations_capacity_conflict_and_recovery_no_warning(self):
+    def test_single_generation_capacity_conflict_and_recovery_no_warning(self):
+        """2026-11-16 起保留下限由 3 代降为 1 代（config: min_backup_generations）。
+
+        钉住新默认：超出配额的旧代全部裁掉，只留最新一代；容量冲突必须告警，
+        且不得波及非本源的 ``unmanaged.db``。
+        """
         directory = self.root / 'backups'
         for i in range(4):
             dest = directory / f'{i}.db'
@@ -174,8 +179,10 @@ class WalRecoveryContractTests(unittest.TestCase):
         report = {}
         with self.assertLogs('scripts.backup_retention', level='WARNING') as log:
             removed = prune_verified_backups(directory, keep_newest=1, max_total_bytes=1, report=report)
-        self.assertEqual([p.name for p in removed], ['0.db'])
-        self.assertEqual(report['verified_generations'], 3)
+        self.assertEqual(sorted(p.name for p in removed), ['0.db', '1.db', '2.db'])
+        self.assertEqual(report['verified_generations'], 1)
+        self.assertEqual(report['minimum_generations'], 1)
+        self.assertEqual(report['keep_newest'], 1)
         self.assertTrue(report['over_capacity'])
         self.assertIn('BACKUP_CAPACITY_CONFLICT', '\n'.join(log.output))
         self.assertTrue(unrelated.exists())
@@ -196,10 +203,13 @@ class WalRecoveryContractTests(unittest.TestCase):
         report = {}
         with self.assertLogs('scripts.backup_retention', level='WARNING') as log:
             removed = prune_verified_backups(directory, report=report)
-        self.assertEqual(removed, [])
-        self.assertEqual(report['verified_generations'], 2)
+        # 默认只留 1 代：最旧的「已验证」代被裁掉；被改坏的 1.db 既不计入代数，
+        # 也绝不会进入可删除候选。
+        self.assertEqual([p.name for p in removed], ['0.db'])
+        self.assertEqual(report['verified_generations'], 1)
         self.assertIn('UNVERIFIED_BACKUP_RETAINED', '\n'.join(log.output))
         self.assertTrue(changed.exists())
+        self.assertTrue((directory / '2.db').exists())
 
     def test_source_with_former_snapshot_sidecar_is_never_generation_or_deleted(self):
         source_copy = self.root / 'restored-source.db'
@@ -207,7 +217,10 @@ class WalRecoveryContractTests(unittest.TestCase):
         for i in range(3):
             backup_database(source_copy, self.root / f'generation-{i}.db', prune=False)
         report = {}
-        prune_verified_backups(self.root, source=source_copy, max_total_bytes=10**8, report=report)
+        # 显式钉住 3 代：本用例只校验「源文件不算一代、绝不被删」，
+        # 不让默认保留策略（1 代）改变被观测的代数。
+        prune_verified_backups(self.root, source=source_copy, keep_newest=3,
+                               max_total_bytes=10**8, report=report)
         self.assertTrue(source_copy.exists())
         self.assertEqual(report['verified_generations'], 3)
 
@@ -273,7 +286,9 @@ class WalRecoveryContractTests(unittest.TestCase):
             os.utime(b, (2000+i, 2000+i))
         retention = {}
         with self.assertLogs('scripts.backup_retention', level='WARNING'):
-            removed = prune_verified_backups(directory, source=self.source, report=retention)
+            # 显式 3 代：本用例校验「跨源不互相顶替」，需要多代配额才能暴露旧缺陷。
+            removed = prune_verified_backups(directory, source=self.source,
+                                             keep_newest=3, report=retention)
         self.assertEqual(removed, [])
         self.assertTrue(a.exists())
         self.assertEqual(len(list(directory.glob('b-*.db'))), 3)
@@ -297,7 +312,9 @@ class WalRecoveryContractTests(unittest.TestCase):
             os.utime(path, (2000+i, 2000+i))
         retention = {}
         with self.assertNoLogs('scripts.backup_retention', level='WARNING'):
-            removed = prune_verified_backups(directory, source=self.source, report=retention)
+            # 显式 3 代：本用例校验同源轮转，1 代默认会把 3 份一起裁掉。
+            removed = prune_verified_backups(directory, source=self.source,
+                                             keep_newest=3, report=retention)
         self.assertEqual([p.name for p in removed], ['a-0.db'])
         self.assertTrue(other.exists())
         self.assertEqual(retention['verified_generations'], 3)

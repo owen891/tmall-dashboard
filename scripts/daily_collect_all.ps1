@@ -42,6 +42,7 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
         if ($Date) { $relaunchArgs += @('-Date', $Date) }
         $relaunchArgs += @('-BatchGapSeconds', [string]$BatchGapSeconds)
         if ($SkipAggregate) { $relaunchArgs += '-SkipAggregate' }
+        if ($SkipBI) { $relaunchArgs += '-SkipBI' }
         & $pwshPath @relaunchArgs
         exit $LASTEXITCODE
     }
@@ -52,6 +53,47 @@ $ProjectRoot = if ($env:TMALL_PROJECT_ROOT) { $env:TMALL_PROJECT_ROOT } else { S
 $LogDir = if ($env:TMALL_LOG_DIR) { $env:TMALL_LOG_DIR } else { Join-Path $ProjectRoot 'logs' }
 if (-not (Test-Path -LiteralPath $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Force | Out-Null }
 $LogFile = Join-Path $LogDir ("daily-collect-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+
+# ---------- 0. 目标日期与零产出凭据 ----------
+# yield 必须在所有可能失败的路径之前定义，并且每次启动先删除目标日旧文件。
+# 否则一次真实补采会继续保留上一次“租约忙”的零产出标记，状态与事实相反。
+if (-not $Date) {
+    $Date = (Get-Date).AddDays(-1).ToString('yyyy-MM-dd')
+} else {
+    $parsedDate = [datetime]::MinValue
+    if (-not [datetime]::TryParseExact($Date, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsedDate)) {
+        Write-Error "目标日期格式无效: $Date（要求 YYYY-MM-DD）"
+        exit 24
+    }
+}
+$YieldPath = Join-Path $LogDir ('collect-yield-{0}.json' -f $Date)
+Remove-Item -LiteralPath $YieldPath -Force -ErrorAction SilentlyContinue
+
+function Write-Yield {
+    param(
+        [Parameter(Mandatory = $true)][string]$Reason,
+        [string]$Code = '',
+        [bool]$Collected = $false,
+        [int]$Attempted = 0,
+        [int]$CollectedBatches = 0,
+        [int]$FailedBatches = 0,
+        [object[]]$Remaining = @(),
+        [hashtable]$Details = @{}
+    )
+    $payload = [ordered]@{
+        date              = $Date
+        reason            = $Reason
+        code              = $Code
+        collected         = $Collected
+        attempted_batches = $Attempted
+        collected_batches = $CollectedBatches
+        failed_batches    = $FailedBatches
+        remaining         = @($Remaining)
+        details           = $Details
+        recorded_at       = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+    }
+    [System.IO.File]::WriteAllText($YieldPath, ($payload | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding $false))
+}
 
 $env:PYTHONIOENCODING = 'utf-8'
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -87,6 +129,7 @@ try {
     Write-Log "Python: $python"
 } catch {
     Write-Log "Python runtime 解析失败: $($_.Exception.Message)" 'ERROR'
+    Write-Yield -Reason 'runtime_unavailable' -Code 'RUNTIME_CONFIG_INVALID' -Details @{ error = $_.Exception.Message }
     # 20 = RUNTIME_CONFIG_INVALID，与 auto-collect.ps1 同码：同一个失败必须在
     # 整条链上给出同一个退出码，否则计划任务的 LastTaskResult 无法统一判读。
     exit 20
@@ -125,41 +168,26 @@ try {
         # 透传给 run_daily_collect.ps1：子进程看到 token 就不再重复抢租约
         $env:TMALL_BROWSER_LEASE_TOKEN = $leaseToken
     } else {
-        # 让行是正常结果（退出码仍为 0），但「今天一条数据都没采」必须留下可查痕迹。
-        # 2026-10-28 实测：日志只有三行 WARN，计划任务 LastTaskResult=0，
-        # 从任务计划程序/看板完全看不出这天零产出，第二天才发现数据缺了。
-        # 这里额外落一份 JSON 标记，供 check_collect_gaps / 看板 / 人工排查直接读。
-        # 注意 $Date 的默认值要到后面（目标日期解析）才赋值，这里先自己兜一次。
-        $yieldDate = if ($Date) { $Date } else { (Get-Date).AddDays(-1).ToString('yyyy-MM-dd') }
-        $yieldPath = Join-Path $ProjectRoot ('logs\collect-yield-{0}.json' -f $yieldDate)
-        try {
-            $yieldPayload = [ordered]@{
-                date           = $yieldDate
-                reason         = 'browser_lease_busy'
-                code           = "$($lease.Code)"
-                lease_owner    = "$($lease.Owner)"
-                waited_seconds = $leaseWaitSeconds
-                collected      = $false
-                recorded_at    = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
-            } | ConvertTo-Json -Compress
-            Set-Content -Path $yieldPath -Value $yieldPayload -Encoding UTF8 -Force
-            Write-Log "零产出标记已写入: $yieldPath" 'WARN'
-        } catch {
-            Write-Log "零产出标记写入失败: $($_.Exception.Message)" 'WARN'
+        Write-Yield -Reason 'browser_lease_busy' -Code "$($lease.Code)" -Details @{
+            lease_owner = "$($lease.Owner)"; waited_seconds = $leaseWaitSeconds
         }
-        Write-Log "采集浏览器被其它项目占用（$($lease.Code)），本次让行，不启动采集。" 'WARN'
-        Write-Log "本次运行没有采集任何数据（$yieldDate 的数据仍未补齐），这不是成功采集。" 'WARN'
-        Write-Log '（其它项目跑完后再由 TmallDashboard-Catchup 补采；也可手工重跑本脚本）' 'WARN'
-        Write-Log '=== 每日全量采集结束（浏览器租约被占用） ==='
-        exit 0
+        Write-Log "采集浏览器被占用或租约不可用（$($lease.Code)），本次未启动采集。" 'ERROR'
+        Write-Log "本次运行没有采集任何数据（$Date 的数据仍未补齐），按零产出失败退出。" 'ERROR'
+        Write-Log "零产出标记: $YieldPath" 'ERROR'
+        exit 75
     }
 } catch {
-    # 租约机制本身坏了不该拖累采集：记录后按原逻辑继续（宁可能排队也不要零产出）。
-    Write-Log "浏览器租约不可用，按无租约继续: $($_.Exception.Message)" 'WARN'
+    # 租约机制损坏时不能绕过互斥继续驱动共享浏览器；宁可失败等待人工修复。
+    Write-Log "浏览器租约不可用: $($_.Exception.Message)" 'ERROR'
+    Write-Yield -Reason 'browser_lease_unavailable' -Code 'LEASE_MECHANISM_ERROR' -Details @{ error = $_.Exception.Message }
+    exit 75
 }
 
 function Exit-WithLease {
-    param([int]$Code)
+    param([int]$Code, [string]$Reason = '')
+    if ($Code -ne 0 -and $Reason) {
+        Write-Yield -Reason $Reason -Code ("EXIT_{0}" -f $Code)
+    }
     if ($leaseToken) {
         try { Exit-BrowserLease -Python $python -ProjectRoot $ProjectRoot -Token $leaseToken | Out-Null } catch {}
         $script:leaseToken = ''
@@ -169,10 +197,7 @@ function Exit-WithLease {
 }
 
 # ---------- 2. 目标日期 ----------
-if (-not $Date) {
-    $Date = (Get-Date).AddDays(-1).ToString('yyyy-MM-dd')
-}
-Write-Log "目标日期: $Date（T-1）"
+Write-Log "目标日期: $Date"
 
 # ---------- 3. 前置：CDP 必须通 ----------
 # 注意：Windows PowerShell 5.1 的 Invoke-WebRequest 没有 -NoProxy（PS7 才有），
@@ -237,7 +262,7 @@ if (-not $cdpOk) {
     Write-Log "CDP $($env:TMALL_CDP_PORT) 仍未就绪（含按需拉起），本次不采集。" 'ERROR'
     Write-Log '（开机编排 boot-collector.ps1 也负责拉起浏览器；请检查计划任务 TmallDashboard-Boot）' 'ERROR'
     Write-Log '=== 每日全量采集结束（浏览器未就绪） ==='
-    Exit-WithLease 21
+    Exit-WithLease 21 "cdp_unavailable"
 }
 if ($cdpWaited -gt 0) {
     Write-Log "CDP $($env:TMALL_CDP_PORT) 可用（等待 $cdpWaited 秒后就绪）"
@@ -257,7 +282,7 @@ $batchesFile = Join-Path $PSScriptRoot 'collect_batches.json'
 if (-not (Test-Path -LiteralPath $batchesFile)) {
     Write-Log "批定义缺失：$batchesFile（不知道要采哪些源）" 'ERROR'
     Write-Log '=== 每日全量采集结束（批定义缺失） ==='
-    Exit-WithLease 22
+    Exit-WithLease 22 "batch_definition_invalid"
 }
 try {
     $batchDoc = Get-Content -LiteralPath $batchesFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -272,7 +297,7 @@ try {
 } catch {
     Write-Log "批定义解析失败：$($_.Exception.Message)" 'ERROR'
     Write-Log '=== 每日全量采集结束（批定义解析失败） ==='
-    Exit-WithLease 22
+    Exit-WithLease 22 "batch_definition_invalid"
 }
 
 # -SkipBI：跳过「需要 BI 登录」的源，但保留不需要登录的本地聚合（2026-11-09）。
@@ -316,7 +341,7 @@ if ($SkipBI) {
 if ($batches.Count -eq 0) {
     Write-Log '批定义里没有任何批次，拒绝以「全部跳过」的方式报成功。' 'ERROR'
     Write-Log '=== 每日全量采集结束（批定义为空） ==='
-    Exit-WithLease 22
+    Exit-WithLease 22 "batch_definition_invalid"
 }
 Write-Log ("批定义: {0} 批（{1}）" -f $batches.Count, (($batches | ForEach-Object { $_.Key }) -join ', '))
 
@@ -406,7 +431,7 @@ foreach ($batch in $batches) {
     }
 
     $statLine = "outcome=$batchOutcome 成功=$batchSucceeded 失败=$batchFailed 跳过=$batchSkipped exit=$batchExit"
-    $level = if ($batchExit -eq 0 -and $batchOutcome -in @('succeeded', 'skipped')) { 'INFO' } else { 'ERROR' }
+    $level = if ($batchExit -eq 0 -and $batchOutcome -eq 'succeeded') { 'INFO' } else { 'ERROR' }
     Write-Log ("批 {0} 退出码 {1} | {2}" -f $batch.Key, $batchExit, $statLine) $level
 
     $results += [pscustomobject]@{
@@ -503,24 +528,67 @@ if ($SkipAggregate) {
 $afterText = ((& $python $gapScript --date $Date --json 2>&1) -join "`n").Trim()
 Write-Log ("复核: " + $afterText)
 
-$remaining = @()
-$afterAggregateNeeded = $false
+$remaining = @('gap_check_failed')
+$afterAggregateNeeded = $true
+$tableStatus = @{}
+$requiredGapTables = @(
+    'daily_data',
+    'sycm_flow_source_daily',
+    'sycm_item_flow_source_daily',
+    'sycm_market_item_rank',
+    'promotion_daily_facts',
+    'store_daily_facts'
+)
 try {
-    $afterGap = $afterText | ConvertFrom-Json
-    if ($afterGap.ok) {
-        $remaining = @($afterGap.missing_sources)
-        $afterAggregateNeeded = [bool]$afterGap.aggregate_needed
+    $afterGap = $afterText | ConvertFrom-Json -ErrorAction Stop
+    $remaining = @($afterGap.missing_sources)
+    $afterAggregateNeeded = [bool]$afterGap.aggregate_needed
+    # 不以 ok/missing_sources 单字段放行：六张表逐一要求 status=verified 且 rows>0。
+    foreach ($tableName in $requiredGapTables) {
+        $table = $afterGap.tables.$tableName
+        $status = if ($table) { [string]$table.status } else { 'missing' }
+        $rows = if ($table) { [int]$table.rows } else { 0 }
+        $source = if ($table) { [string]$table.source } else { $tableName }
+        $tableStatus[$tableName] = [ordered]@{ status = $status; rows = $rows; source = $source }
+        if ($status -ne 'verified' -or $rows -le 0) {
+            if ($tableName -eq 'store_daily_facts') {
+                $afterAggregateNeeded = $true
+                if ($remaining -notcontains 'aggregate') { $remaining += 'aggregate' }
+            } elseif ($source -and $remaining -notcontains $source) {
+                $remaining += $source
+            }
+        }
     }
+    $remaining = @($remaining | Where-Object { $_ } | Select-Object -Unique)
 } catch {
-    Write-Log ("复核结果无法解析: {0}" -f $_.Exception.Message) 'WARN'
+    Write-Log ("复核结果无法解析，按缺口失败关闭: {0}" -f $_.Exception.Message) 'ERROR'
 }
 if ($remaining.Count -gt 0) {
-    Write-Log ("复核仍有缺口: " + ($remaining -join ', ')) 'ERROR'
+    Write-Log ("复核仍有缺口或验收未通过: " + ($remaining -join ', ')) 'ERROR'
 } else {
-    Write-Log '复核通过：目标日期各分区均已通过验收。'
+    Write-Log '复核通过：六张目标表均为 verified 且行数大于 0。'
 }
 if ($afterAggregateNeeded) {
     Write-Log ("复核仍显示需重跑汇总（$Date 的 store_daily_facts 未通过验收）") 'ERROR'
+}
+
+# ---------- 5c. 标品标签与 BI 同步（2026-11-17） ----------
+# 背景：BI 界面「标品袜子」与本地 shop_label 相差 5%（本地漏 88 款 = 3.1 万净销）。
+# 以 BI 商品总览导出的「商品标签」列为唯一事实源，覆盖本地 products.shop_label。
+$labelSyncScript = Join-Path $PSScriptRoot 'sync_shop_labels_from_bi.py'
+$labelExportDir = Join-Path $ProjectRoot '_tmp/bi_export/staged'
+$labelXlsx = Get-ChildItem -Path $labelExportDir -Filter '商品总览_*.xlsx' -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($labelXlsx -and (Test-Path -LiteralPath $labelSyncScript)) {
+    try {
+        $syncText = ((& $python $labelSyncScript --xlsx $labelXlsx.FullName --apply --skip-db-backup 2>&1) -join "`n").Trim()
+        $syncLast = ($syncText -split "`n" | Where-Object { $_ -match '写库|没有变更|ERR' } | Select-Object -Last 1)
+        Write-Log ("标签同步: " + $(if ($syncLast) { $syncLast } else { '已执行' }))
+    } catch {
+        Write-Log ("标签同步失败: {0}" -f $_.Exception.Message) 'ERROR'
+    }
+} else {
+    Write-Log '标签同步跳过：没有可用的商品总览导出或脚本缺失' 'WARN'
 }
 
 # ---------- 6a. 品类标签覆盖率：空标签 GMV 占比 ----------
@@ -606,23 +674,39 @@ try {
 }
 
 # ---------- 7. 小结 ----------
-$failed = @($results | Where-Object { $_.Exit -ne 0 -or $_.Outcome -notin @('succeeded', 'skipped') })
+$failed = @($results | Where-Object { $_.Exit -ne 0 -or $_.Outcome -ne 'succeeded' })
+$collectedBatches = @($results | Where-Object { $_.Exit -eq 0 -and $_.Outcome -eq 'succeeded' }).Count
 Write-Log '=== 采集小结 ==='
 foreach ($r in $results) {
-    $mark = if ($r.Exit -eq 0 -and $r.Outcome -in @('succeeded', 'skipped')) { 'OK  ' } else { 'FAIL' }
+    $mark = if ($r.Exit -eq 0 -and $r.Outcome -eq 'succeeded') { 'OK  ' } else { 'FAIL' }
     Write-Log ("  [{0}] {1} | {2}" -f $mark, $r.Name, $r.Stat) $(if ($mark -eq 'OK  ') { 'INFO' } else { 'ERROR' })
 }
 if ($null -ne $aggExit) {
     Write-Log ("  [{0}] 门店事实汇总 | 退出码 {1}" -f $(if ($aggExit -eq 0) { 'OK  ' } else { 'FAIL' }), $aggExit)
 }
 
+$summaryOk = (
+    $failed.Count -eq 0 -and
+    ($null -eq $aggExit -or $aggExit -eq 0) -and
+    $remaining.Count -eq 0 -and
+    -not $afterAggregateNeeded -and
+    $consistencyOk -and
+    $labelOk
+)
+$yieldDetails = @{
+    batch_results = @($results | ForEach-Object {
+        [ordered]@{ key = $_.Key; exit = $_.Exit; outcome = $_.Outcome; succeeded = $_.Succeeded; failed = $_.Failed; skipped = $_.Skipped }
+    })
+    tables = $tableStatus
+    aggregate_exit = $aggExit
+    consistency_ok = [bool]$consistencyOk
+    label_ok = [bool]$labelOk
+}
+Write-Yield -Reason $(if ($summaryOk) { 'completed' } else { 'incomplete' }) `
+    -Code $(if ($summaryOk) { 'OK' } else { 'COLLECTION_INCOMPLETE' }) `
+    -Collected $summaryOk -Attempted $results.Count -CollectedBatches $collectedBatches `
+    -FailedBatches $failed.Count -Remaining $remaining -Details $yieldDetails
+Write-Log ('零产出/完成凭据: {0}（collected={1}）' -f $YieldPath, $summaryOk) $(if ($summaryOk) { 'INFO' } else { 'ERROR' })
 Write-Log '=== 每日全量采集结束 ==='
-if ($failed.Count -gt 0) { Exit-WithLease 1 }
-if ($null -ne $aggExit -and $aggExit -ne 0) { Exit-WithLease 1 }
-# 复核兜底：即使每个子进程都报成功，只要目标日期仍有分区未过验收，就不能报 0。
-if ($remaining.Count -gt 0 -or $afterAggregateNeeded) { Exit-WithLease 1 }
-# 全历史对账：窗口外的历史不一致不会被上面的逐日验收抓到，单独作为失败条件。
-if (-not $consistencyOk) { Exit-WithLease 1 }
-# 品类标签覆盖率：空标签 GMV 占比超过 5% 时品类拆分不可信，不能报成功。
-if (-not $labelOk) { Exit-WithLease 1 }
+if (-not $summaryOk) { Exit-WithLease 1 }
 Exit-WithLease 0

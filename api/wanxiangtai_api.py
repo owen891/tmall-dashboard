@@ -171,6 +171,119 @@ def _upsert_lead_rows(conn, shop_id: str, leads: list[dict], batch_id: str) -> i
     return written
 
 
+def _upsert_keyword_rows(conn, shop_id: str, rows: list[dict], batch_id: str) -> int:
+    """写入 promotion_keyword_daily（关键词×日，保留 bidwordId）。"""
+    written = 0
+    for row in rows:
+        conn.execute(
+            '''INSERT INTO promotion_keyword_daily
+               (shop_id, date, channel, campaign_id, unit_id, product_id,
+                bidword_id, bidword_name, ad_spend, attributed_payment_amount,
+                impressions, clicks, payment_buyers, direct_payment_amount,
+                indirect_payment_amount, cart_adds, cart_cost, new_buyers,
+                source_batch_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(shop_id, date, channel, campaign_id, unit_id, product_id, bidword_id)
+               DO UPDATE SET
+                 bidword_name=excluded.bidword_name,
+                 ad_spend=excluded.ad_spend,
+                 attributed_payment_amount=excluded.attributed_payment_amount,
+                 impressions=excluded.impressions,
+                 clicks=excluded.clicks,
+                 payment_buyers=excluded.payment_buyers,
+                 direct_payment_amount=excluded.direct_payment_amount,
+                 indirect_payment_amount=excluded.indirect_payment_amount,
+                 cart_adds=excluded.cart_adds,
+                 cart_cost=excluded.cart_cost,
+                 new_buyers=excluded.new_buyers,
+                 source_batch_id=excluded.source_batch_id''',
+            (shop_id, row['date'], row['channel'], row.get('campaign_id', ''),
+             row.get('unit_id', ''), row.get('product_id', ''),
+             row['bidword_id'], row.get('bidword_name', ''),
+             row.get('ad_spend'), row.get('attributed_payment_amount'),
+             row.get('impressions'), row.get('clicks'), row.get('payment_buyers'),
+             row.get('direct_payment_amount'), row.get('indirect_payment_amount'),
+             row.get('cart_adds'), row.get('cart_cost'), row.get('new_buyers'),
+             batch_id),
+        )
+        written += 1
+    return written
+
+
+def _upsert_crowd_rows(conn, shop_id: str, rows: list[dict], batch_id: str) -> int:
+    """写入 promotion_crowd_daily（人群×日，保留 crowdId）。"""
+    written = 0
+    for row in rows:
+        conn.execute(
+            '''INSERT INTO promotion_crowd_daily
+               (shop_id, date, channel, campaign_id, unit_id, product_id,
+                crowd_id, crowd_name, ad_spend, attributed_payment_amount,
+                impressions, clicks, payment_buyers, direct_payment_amount,
+                indirect_payment_amount, cart_adds, cart_cost, new_buyers,
+                source_batch_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(shop_id, date, channel, campaign_id, unit_id, product_id, crowd_id)
+               DO UPDATE SET
+                 crowd_name=excluded.crowd_name,
+                 ad_spend=excluded.ad_spend,
+                 attributed_payment_amount=excluded.attributed_payment_amount,
+                 impressions=excluded.impressions,
+                 clicks=excluded.clicks,
+                 payment_buyers=excluded.payment_buyers,
+                 direct_payment_amount=excluded.direct_payment_amount,
+                 indirect_payment_amount=excluded.indirect_payment_amount,
+                 cart_adds=excluded.cart_adds,
+                 cart_cost=excluded.cart_cost,
+                 new_buyers=excluded.new_buyers,
+                 source_batch_id=excluded.source_batch_id''',
+            (shop_id, row['date'], row['channel'], row.get('campaign_id', ''),
+             row.get('unit_id', ''), row.get('product_id', ''),
+             row['crowd_id'], row.get('crowd_name', ''),
+             row.get('ad_spend'), row.get('attributed_payment_amount'),
+             row.get('impressions'), row.get('clicks'), row.get('payment_buyers'),
+             row.get('direct_payment_amount'), row.get('indirect_payment_amount'),
+             row.get('cart_adds'), row.get('cart_cost'), row.get('new_buyers'),
+             batch_id),
+        )
+        written += 1
+    return written
+
+
+def _upsert_area_rows(conn, shop_id: str, rows: list[dict], batch_id: str) -> int:
+    """写入 promotion_area_daily（省级×日；地域报表没有计划/商品 ID）。"""
+    written = 0
+    for row in rows:
+        conn.execute(
+            '''INSERT INTO promotion_area_daily
+               (shop_id, date, channel, province, ad_spend, attributed_payment_amount,
+                impressions, clicks, payment_buyers, direct_payment_amount,
+                indirect_payment_amount, cart_adds, cart_cost, new_buyers,
+                source_batch_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(shop_id, date, channel, province)
+               DO UPDATE SET
+                 ad_spend=excluded.ad_spend,
+                 attributed_payment_amount=excluded.attributed_payment_amount,
+                 impressions=excluded.impressions,
+                 clicks=excluded.clicks,
+                 payment_buyers=excluded.payment_buyers,
+                 direct_payment_amount=excluded.direct_payment_amount,
+                 indirect_payment_amount=excluded.indirect_payment_amount,
+                 cart_adds=excluded.cart_adds,
+                 cart_cost=excluded.cart_cost,
+                 new_buyers=excluded.new_buyers,
+                 source_batch_id=excluded.source_batch_id''',
+            (shop_id, row['date'], row['channel'], row['province'],
+             row.get('ad_spend'), row.get('attributed_payment_amount'),
+             row.get('impressions'), row.get('clicks'), row.get('payment_buyers'),
+             row.get('direct_payment_amount'), row.get('indirect_payment_amount'),
+             row.get('cart_adds'), row.get('cart_cost'), row.get('new_buyers'),
+             batch_id),
+        )
+        written += 1
+    return written
+
+
 @wanxiangtai_bp.route('/api/wanxiangtai/preview', methods=['POST'])
 def preview():
     """
@@ -204,8 +317,14 @@ def preview():
             rows = wanxiangtai_service.parse_charge_sum_response(payload, start_date, end_date)
             source = 'chargeSum.json'
         else:
-            rows = wanxiangtai_service.parse_query_response(
+            report_type, parsed = _parse_query_payload(
                 payload, report_type, split_type, start_date, end_date
+            )
+            rows = (
+                (parsed.get('facts') or [])
+                + (parsed.get('keywords') or [])
+                + (parsed.get('crowds') or [])
+                + (parsed.get('areas') or [])
             )
             source = 'query.json'
 
@@ -270,13 +389,20 @@ def import_data():
         # 解析数据
         if 'contentSceneCharge' in (payload.get('data') or {}) or 'searchCharge' in (payload.get('data') or {}):
             rows = wanxiangtai_service.parse_charge_sum_response(payload, start_date, end_date)
-            parsed = {'facts': rows, 'creatives': [], 'campaign_items': []}
+            parsed = {'facts': rows, 'creatives': [], 'campaign_items': [],
+                      'leads': [], 'keywords': [], 'crowds': [], 'areas': []}
+            dimension_rows = []
             source_api = '/report/chargeSum.json'
         else:
             report_type, parsed = _parse_query_payload(
                 payload, report_type, split_type, start_date, end_date
             )
-            rows = parsed['facts']
+            dimension_rows = (
+                (parsed.get('keywords') or [])
+                + (parsed.get('crowds') or [])
+                + (parsed.get('areas') or [])
+            )
+            rows = dimension_rows if report_type in ('bidword', 'crowd', 'area') else parsed['facts']
             source_api = '/report/query.json'
 
         if not rows:
@@ -290,7 +416,10 @@ def import_data():
                     or (report_type == 'creative'
                         and len(parsed['creatives']) != len(raw_rows))):
                 raise WanxiangtaiValidationError('原始报表未完整解析，禁止部分发布')
-            _validate_requested_impressions(raw_rows)
+            # 维度报表（关键词/人群/地域）允许 impressions 缺失：这些表的核心
+            # 身份是词/人群/省份，不能因为一个可选展现字段整份拒绝导入。
+            if report_type not in ('bidword', 'crowd', 'area'):
+                _validate_requested_impressions(raw_rows)
             expected_count = raw_data.get('count')
             if expected_count is not None:
                 try:
@@ -340,6 +469,9 @@ def import_data():
                     'report_type': report_type, 'split_type': split_type,
                     'target': ('promotion_period_summary' if summary_rows else
                                'promotion_creative_daily' if report_type == 'creative'
+                               else 'promotion_keyword_daily' if report_type == 'bidword'
+                               else 'promotion_crowd_daily' if report_type == 'crowd'
+                               else 'promotion_area_daily' if report_type == 'area'
                                else 'promotion_daily_facts'),
                 }, status=201, availability='available')
             conn.execute('DELETE FROM collector_data_staging WHERE batch_id = ?', (batch_id,))
@@ -347,11 +479,18 @@ def import_data():
             staged_keys = set()
             for index, row in enumerate(staging_rows, start=1):
                 unit_type = 'channel' if summary_rows else 'row'
-                dimensions = (
-                    [row.get('channel'), row.get('period_start'), row.get('period_end')]
-                    if summary_rows else
-                    [row.get(key) for key in ('date', 'grain', 'channel', 'campaign_id',
-                                             'unit_id', 'product_id', 'creative_id')])
+                if summary_rows:
+                    dimensions = [row.get('channel'), row.get('period_start'), row.get('period_end')]
+                else:
+                    dimension_fields = ['date', 'grain', 'channel', 'campaign_id',
+                                        'unit_id', 'product_id', 'creative_id']
+                    if report_type == 'bidword':
+                        dimension_fields.append('bidword_id')
+                    elif report_type == 'crowd':
+                        dimension_fields.append('crowd_id')
+                    elif report_type == 'area':
+                        dimension_fields.append('province')
+                    dimensions = [row.get(key) for key in dimension_fields]
                 unit_key = json.dumps(dimensions, ensure_ascii=False, separators=(',', ':'))
                 if (unit_type, unit_key) in staged_keys:
                     raise WanxiangtaiValidationError('同一报表存在重复事实维度，禁止发布')
@@ -425,7 +564,7 @@ def import_data():
 
             # 创意报表的事实行只写 promotion_creative_daily，不进主事实表，
             # 否则会在 promotion_daily_facts 里留下无主键维度的幽灵行。
-            facts_to_store = rows if report_type != 'creative' else []
+            facts_to_store = rows if report_type not in ('creative', 'bidword', 'crowd', 'area') else []
 
             # 账户总账行(grain='account', 无计划/商品归属)是账户级汇总口径，与
             # campaign/product 明细求和互斥。一旦同日混入，会让当日花费虚高数倍
@@ -521,7 +660,11 @@ def import_data():
             refresh_promotion_identities(
                 conn,
                 shop_id=shop_id,
-                product_ids=[row.get('product_id') for row in facts_to_store],
+                product_ids=[
+                    row.get('product_id')
+                    for row in [*facts_to_store, *dimension_rows]
+                    if row.get('product_id')
+                ],
             )
 
             # 创意日事实
@@ -558,11 +701,23 @@ def import_data():
                 )
                 creative_stored += 1
 
+            # 关键词/人群/地域维度日事实（与主事实表分开，避免跨粒度相加）
+            dimension_stored = 0
+            if report_type == 'bidword':
+                dimension_stored += _upsert_keyword_rows(
+                    conn, shop_id, parsed.get('keywords') or [], batch_id)
+            elif report_type == 'crowd':
+                dimension_stored += _upsert_crowd_rows(
+                    conn, shop_id, parsed.get('crowds') or [], batch_id)
+            elif report_type == 'area':
+                dimension_stored += _upsert_area_rows(
+                    conn, shop_id, parsed.get('areas') or [], batch_id)
+
             # 更新批次记录状态和统计
             conn.execute(
                 '''UPDATE import_batches SET status = 'completed', inserted_count = ?, updated_count = ?
                    WHERE id = ?''',
-                (inserted + creative_stored, updated, batch_id)
+                (inserted + creative_stored + dimension_stored, updated, batch_id)
             )
 
             conn.execute(
@@ -578,14 +733,20 @@ def import_data():
         return success({
             'batch_id': batch_id,
             'source_hash': source_hash, 'idempotent': False, 'reused_rows': 0,
-            'inserted': inserted + creative_stored,
+            'inserted': inserted + creative_stored + dimension_stored,
             'updated': updated,
             'total_rows': len(rows),
             'source_api': source_api,
             'date_range': date_range,
             'report_type': report_type,
             'split_type': split_type,
-            'target': 'promotion_creative_daily' if report_type == 'creative' else 'promotion_daily_facts',
+            'target': (
+                'promotion_creative_daily' if report_type == 'creative'
+                else 'promotion_keyword_daily' if report_type == 'bidword'
+                else 'promotion_crowd_daily' if report_type == 'crowd'
+                else 'promotion_area_daily' if report_type == 'area'
+                else 'promotion_daily_facts'
+            ),
         }, status=201, availability='available')
 
     except WanxiangtaiValidationError as exc:

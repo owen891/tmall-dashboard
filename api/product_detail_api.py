@@ -332,6 +332,8 @@ def _aggregate_detail_rows(rows):
     # 成本结构（利润瀑布原料）：支付金额 → 各成本项 → 利润。缺项保持 None，不补 0。
     summary['cost_structure'] = {
         'payment_amount': summary.get('payment_amount'),
+        # 利润公式以净销售额为起点；前端不能只拿 payment_amount 反推。
+        'net_sales': summary.get('net_sales'),
         'product_cost': summary.get('product_cost'),
         'sales_cost': summary.get('sales_cost'),
         'custom_cost': summary.get('custom_cost'),

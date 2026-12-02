@@ -340,6 +340,8 @@ def _promotion_product_linkage_metrics(connection: sqlite3.Connection) -> dict:
         "promotion_campaign_items",
         "promotion_creatives",
         "promotion_creative_daily",
+        "promotion_keyword_daily",
+        "promotion_crowd_daily",
     )
     source_columns = {
         source: "product_id" in _columns(connection, source)

@@ -30,6 +30,7 @@ from api.product_detail_api import product_detail_bp
 from api.product_overview_api import product_overview_bp
 from api.product_identity_api import product_identity_bp
 from api.product_attributes_api import product_attributes_bp
+from api.new_product_analysis_api import new_product_analysis_bp
 from api.status_api import status_bp
 from api.tool_api import tool_bp
 from api.alert_rules_api import alert_rules_bp
@@ -201,6 +202,7 @@ def create_app(config=None):
     app.register_blueprint(product_overview_bp)
     app.register_blueprint(product_identity_bp)
     app.register_blueprint(product_attributes_bp)
+    app.register_blueprint(new_product_analysis_bp)
     app.register_blueprint(tool_bp)
     app.register_blueprint(alert_rules_bp)
     app.register_blueprint(data_capabilities_bp)

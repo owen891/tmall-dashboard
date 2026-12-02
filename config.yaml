@@ -12,6 +12,7 @@ data:
   # 历史：原值 30 份 ≈ 75GB；2026-09-20 收紧到 4，2026-10-08 再收紧到 1。
   #
   # 2026-10-29 实测校准：
+  # 【已作废 2026-11-16：保留下限已改为可配置，默认 1 代，见下方 min_backup_generations】
   # - max_backups **不能低于 3**：prune_verified_backups() 内部 `max(3, keep_newest)`
   #   是 SAFE-01 的硬下限（保留最新 3 个已验证代），配小会被静默抬回 3。
   # - max_backup_total_gb 由 20 提到 80：3 × 23GB = 69GB 是硬下限决定的常态占用，
@@ -22,12 +23,15 @@ data:
   #
   # 2026-10-29 方案调整（已落地）：
   # - 每日全库备份任务 TmallDashboard-DailyBackup 已删除，改为 TmallDashboard-LightBackup
-  #   （03:10 跑 scripts/run_light_backup.ps1）：只备不可重建的小表，产出约 86MB，
-  #   保留 14 天 ≈ 1.2GB，替代原来 3 × 23GB = 69GB 的常态占用。
+  #   （03:10 跑 scripts/run_light_backup.ps1）：只备不可重建的小表，产出约 95MB，
+  #   保留 7 天 ≈ 0.65GB，替代原来 3 × 23GB = 69GB 的常态占用（2026-11-16 由 14 天收紧到 7 天）。
   # - 下面两个数值仍保留给「全库快照」路径（写前快照、手工恢复演练）使用，
   #   不再是每日常态开销。
-  max_backups: 3
-  max_backup_total_gb: 80
+  max_backups: 1
+  max_backup_total_gb: 40
+  # 2026-11-16：保留下限由 3 代降为 1 代（用户要求「留一个备份就够了」）。
+  # 需要更深回滚层数时改这一项，prune_verified_backups 按它夹取。
+  min_backup_generations: 1
 
 thresholds:
   refund_warning: 0.20

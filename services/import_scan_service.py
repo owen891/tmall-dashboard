@@ -19,6 +19,7 @@ from db import get_db, get_shop_id
 from repos.audit_repo import AuditRepo
 from services.import_service import import_service
 from services.import_scan_lease import LeaseKeeper, ScanClaim, ScanLeaseLost
+from services.import_fixed_fields import FixedFieldError, validate_fixed_fields
 from utils.cache import bump_mutation_generation
 
 
@@ -78,6 +79,11 @@ def _row(row):
             item['mapping_template'] = json.loads(item.pop('mapping_template_json') or '{}')
         except json.JSONDecodeError:
             item['mapping_template'] = {}
+    if 'fixed_fields_json' in item:
+        try:
+            item['fixed_fields'] = json.loads(item.pop('fixed_fields_json') or '{}')
+        except json.JSONDecodeError:
+            item['fixed_fields'] = {}
     for key in ('enabled',):
         if key in item:
             item[key] = bool(item[key])
@@ -224,6 +230,15 @@ def _validate_mapping(value):
     return value
 
 
+def _validate_fixed_fields(value, source_type):
+    try:
+        from services.import_service import SOURCE_ALLOWED_FIELDS
+        allowed = SOURCE_ALLOWED_FIELDS.get(source_type) if source_type != 'auto' else None
+        return validate_fixed_fields(value, source_type, allowed)
+    except FixedFieldError as error:
+        raise ImportScanValidationError(str(error)) from error
+
+
 class ImportScanService:
     @staticmethod
     def _shop_id(shop_id=None):
@@ -266,6 +281,11 @@ class ImportScanService:
         return operator, reason
 
     @classmethod
+    def validate_folder(cls, value):
+        """Public wrapper used by the download-helper preset discovery."""
+        return _validate_folder(value)
+
+    @classmethod
     def create_job(cls, payload, *, operator='admin', reason='创建本地扫描任务'):
         payload = payload or {}
         shop_id = cls._shop_id(payload.get('shop_id'))
@@ -277,6 +297,7 @@ class ImportScanService:
         pattern = _validate_pattern(payload.get('file_pattern', DEFAULT_FILE_PATTERN))
         source_type = _validate_source(payload.get('source_type', 'auto'))
         mapping = _validate_mapping(payload.get('mapping_template'))
+        fixed_fields = _validate_fixed_fields(payload.get('fixed_fields'), source_type)
         cron = _validate_cron(payload.get('cron_expr', '* * * * *'))
         enabled = 1 if payload.get('enabled', True) else 0
         now = _utc_now()
@@ -285,10 +306,11 @@ class ImportScanService:
             cursor = conn.execute(
                 '''INSERT INTO import_scan_jobs
                    (shop_id, task_name, folder_path, file_pattern, source_type,
-                    mapping_template_json, cron_expr, enabled, status, next_run,
+                    mapping_template_json, fixed_fields_json, cron_expr, enabled, status, next_run,
                     created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 (shop_id, task_name, folder, pattern, source_type, json.dumps(mapping, ensure_ascii=False),
+                 json.dumps(fixed_fields, ensure_ascii=False),
                  cron, enabled, 'active' if enabled else 'disabled', _iso(next_run), _iso(now), _iso(now)),
             )
             job_id = cursor.lastrowid
@@ -336,6 +358,7 @@ class ImportScanService:
         pattern = _validate_pattern(merged.get('file_pattern'))
         source_type = _validate_source(merged.get('source_type'))
         mapping = _validate_mapping(merged.get('mapping_template'))
+        fixed_fields = _validate_fixed_fields(merged.get('fixed_fields'), source_type)
         cron = _validate_cron(merged.get('cron_expr'))
         enabled = 1 if merged.get('enabled', True) else 0
         status = 'active' if enabled else 'disabled'
@@ -346,11 +369,12 @@ class ImportScanService:
             conn.execute(
                 '''UPDATE import_scan_jobs
                    SET task_name=?, folder_path=?, file_pattern=?, source_type=?,
-                       mapping_template_json=?, cron_expr=?, enabled=?, status=?,
+                       mapping_template_json=?, fixed_fields_json=?, cron_expr=?, enabled=?, status=?,
                        next_run=?, lease_token=NULL, lease_until=NULL, updated_at=?
                    WHERE id=? AND shop_id=?''',
                 (str(merged.get('task_name') or '').strip(), folder, pattern, source_type,
-                 json.dumps(mapping, ensure_ascii=False), cron, enabled, status, _iso(next_run), now, job_id, shop_id),
+                 json.dumps(mapping, ensure_ascii=False), json.dumps(fixed_fields, ensure_ascii=False),
+                 cron, enabled, status, _iso(next_run), now, job_id, shop_id),
             )
             after = dict(conn.execute('SELECT * FROM import_scan_jobs WHERE id=? AND shop_id=?', (job_id, shop_id)).fetchone())
             AuditRepo.record('import_scan_job', job_id, 'update', operator, reason, current, after, connection=conn)
@@ -788,6 +812,7 @@ class ImportScanService:
                     content = cls._read_stable_file(item)
                     preview = import_service.preview(
                         filename, content, job['source_type'], job.get('mapping_template') or None,
+                        fixed_fields=job.get('fixed_fields') or None,
                     )
                     keeper.check()
                     if preview.get('required_unmapped') or preview.get('invalid_rows') or preview.get('duplicate_keys'):

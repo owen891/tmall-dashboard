@@ -12,6 +12,7 @@ import pandas as pd
 
 from db import get_db
 from repos.import_repo import ImportRepo, ImportRevertConflictError, ImportRevertScopeError
+from services.import_fixed_fields import FixedFieldError, apply_fixed_fields, validate_fixed_fields
 
 
 LEGACY_PRODUCT_REQUIRED_FIELDS = {
@@ -66,6 +67,11 @@ SOURCE_KEY_FIELDS = {
     'promotion_product_day': ('date', 'channel', 'product_id'),
 }
 
+# Official promotion exports can carry more than one identity column (for
+# example plan + unit + product). The chosen source type decides the grain,
+# but the target table can persist every identity column that is present.
+PROMOTION_ID_FIELDS = {'campaign_id', 'unit_id', 'product_id'}
+
 SOURCE_ALLOWED_FIELDS = {
     'product_day': PRODUCT_DAY_REQUIRED_FIELDS | PRODUCT_DAY_OPTIONAL_FIELDS,
     'dmp_product_day': PRODUCT_DAY_REQUIRED_FIELDS | PRODUCT_DAY_OPTIONAL_FIELDS,
@@ -74,10 +80,10 @@ SOURCE_ALLOWED_FIELDS = {
     'customer_day': SOURCE_REQUIREMENTS['customer_day'],
     'product_week': LEGACY_PRODUCT_REQUIRED_FIELDS | {'product_name', 'ad_spend'},
     'product_month': LEGACY_PRODUCT_REQUIRED_FIELDS | {'product_name', 'ad_spend'},
-    'promotion_channel_day': SOURCE_REQUIREMENTS['promotion_channel_day'] | {'impressions', 'clicks', 'payment_buyers', 'direct_payment_amount', 'indirect_payment_amount'},
-    'promotion_campaign_day': SOURCE_REQUIREMENTS['promotion_campaign_day'] | {'impressions', 'clicks', 'payment_buyers', 'direct_payment_amount', 'indirect_payment_amount'},
-    'promotion_unit_day': SOURCE_REQUIREMENTS['promotion_unit_day'] | {'impressions', 'clicks', 'payment_buyers', 'direct_payment_amount', 'indirect_payment_amount'},
-    'promotion_product_day': SOURCE_REQUIREMENTS['promotion_product_day'] | {'impressions', 'clicks', 'payment_buyers', 'direct_payment_amount', 'indirect_payment_amount'},
+    'promotion_channel_day': SOURCE_REQUIREMENTS['promotion_channel_day'] | PROMOTION_ID_FIELDS | {'impressions', 'clicks', 'payment_buyers', 'direct_payment_amount', 'indirect_payment_amount'},
+    'promotion_campaign_day': SOURCE_REQUIREMENTS['promotion_campaign_day'] | PROMOTION_ID_FIELDS | {'impressions', 'clicks', 'payment_buyers', 'direct_payment_amount', 'indirect_payment_amount'},
+    'promotion_unit_day': SOURCE_REQUIREMENTS['promotion_unit_day'] | PROMOTION_ID_FIELDS | {'impressions', 'clicks', 'payment_buyers', 'direct_payment_amount', 'indirect_payment_amount'},
+    'promotion_product_day': SOURCE_REQUIREMENTS['promotion_product_day'] | PROMOTION_ID_FIELDS | {'impressions', 'clicks', 'payment_buyers', 'direct_payment_amount', 'indirect_payment_amount'},
 }
 
 NUMERIC_FIELDS = {
@@ -303,7 +309,7 @@ class ImportService:
             shop_id = get_shop_id()
         with get_db() as connection:
             row = connection.execute(
-                '''SELECT id, shop_id, source_type, source_filename, source_hash, content, mapping_json, quality_summary
+                '''SELECT id, shop_id, source_type, source_filename, source_hash, content, mapping_json, quality_summary, fixed_fields_json
                    FROM import_previews WHERE id = ? AND shop_id = ?''',
                 (preview_id, shop_id),
             ).fetchone()
@@ -313,6 +319,10 @@ class ImportService:
         preview['frame'] = ImportService._read_workbook(preview.pop('content'), preview['source_filename'])
         preview['mapping'] = json.loads(preview.pop('mapping_json'))
         preview['quality'] = json.loads(preview.pop('quality_summary'))
+        preview['fixed_fields'] = json.loads(preview.pop('fixed_fields_json') or '{}')
+        if preview['fixed_fields']:
+            preview['frame'], fixed_columns = apply_fixed_fields(preview['frame'], preview['fixed_fields'])
+            preview['mapping'].update(fixed_columns)
         return preview
 
     @staticmethod
@@ -628,7 +638,7 @@ class ImportService:
                     })
         return comparisons
 
-    def preview(self, filename, content, source_type='product_day', mapping_template=None):
+    def preview(self, filename, content, source_type='product_day', mapping_template=None, fixed_fields=None):
         self.cleanup_expired_previews()
         if source_type != 'auto' and source_type not in SOURCE_REQUIREMENTS:
             raise ImportValidationError('不支持的 source_type')
@@ -640,6 +650,17 @@ class ImportService:
         frame = self._read_workbook(content, filename)
         columns = [str(column).strip() for column in frame.columns]
         mapping = self._mapping(columns)
+        requested_source_type = source_type
+        fixed = {}
+        fixed_columns = {}
+        if fixed_fields and requested_source_type == 'auto':
+            try:
+                fixed = validate_fixed_fields(fixed_fields)
+            except FixedFieldError as error:
+                raise ImportValidationError(str(error)) from error
+            frame, fixed_columns = apply_fixed_fields(frame, fixed)
+            columns = [str(column).strip() for column in frame.columns]
+            mapping.update(fixed_columns)
         if source_type == 'auto':
             source_type = self._detect_source_type(mapping)
         elif source_type == 'product_day':
@@ -659,6 +680,23 @@ class ImportService:
                 if standard_key in SOURCE_ALLOWED_FIELDS[source_type] and str(source_column).strip() in columns:
                     mapping[standard_key] = str(source_column).strip()
                     template_keys.add(standard_key)
+        if fixed_fields and requested_source_type != 'auto':
+            try:
+                fixed = validate_fixed_fields(
+                    fixed_fields, source_type, SOURCE_ALLOWED_FIELDS.get(source_type),
+                )
+            except FixedFieldError as error:
+                raise ImportValidationError(str(error)) from error
+            frame, fixed_columns = apply_fixed_fields(frame, fixed)
+            columns = [str(column).strip() for column in frame.columns]
+            mapping.update(fixed_columns)
+        if fixed:
+            try:
+                fixed = validate_fixed_fields(
+                    fixed, source_type, SOURCE_ALLOWED_FIELDS.get(source_type),
+                )
+            except FixedFieldError as error:
+                raise ImportValidationError(str(error)) from error
         required = SOURCE_REQUIREMENTS[source_type]
         quality = self._quality(frame, mapping, source_type) if required <= mapping.keys() else {
             'total_rows': len(frame.index), 'raw_total_rows': int(frame.attrs.get('raw_total_rows', len(frame.index))),
@@ -679,19 +717,22 @@ class ImportService:
             'frame': frame,
             'mapping': mapping,
             'quality': quality,
+            'fixed_fields': fixed,
         }
         with get_db() as connection:
             connection.execute(
                 '''INSERT INTO import_previews (
-                       id, shop_id, source_type, source_filename, source_hash, content, mapping_json, quality_summary
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                       id, shop_id, source_type, source_filename, source_hash, content, mapping_json, quality_summary, fixed_fields_json
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 (
                     preview_id, shop_id, source_type, filename, source_hash, content,
                     json.dumps(mapping, ensure_ascii=False), json.dumps(quality, ensure_ascii=False),
+                    json.dumps(fixed, ensure_ascii=False),
                 ),
             )
             connection.commit()
         fields = []
+        fixed_column_set = set(fixed_columns.values())
         for column in columns:
             standard_key = next((key for key, source in mapping.items() if source == column), None)
             sample = frame[column].dropna().iloc[0] if not frame[column].dropna().empty else None
@@ -699,7 +740,7 @@ class ImportService:
             inferred_type = self._infer_type(series)
             match_status = 'unmatched'
             if standard_key:
-                match_status = 'template' if standard_key in template_keys else ('exact' if column == standard_key else ('alias' if column in FIELD_ALIASES.get(standard_key, set()) else 'template'))
+                match_status = 'fixed' if column in fixed_column_set else ('template' if standard_key in template_keys else ('exact' if column == standard_key else ('alias' if column in FIELD_ALIASES.get(standard_key, set()) else 'template')))
             fields.append({
                 'source_column': column,
                 'standard_key': standard_key,
@@ -759,6 +800,7 @@ class ImportService:
             'source_type': source_type,
             'source_filename': filename,
             'mapping': mapping,
+            'fixed_fields': fixed,
             'required_unmapped': sorted(required - set(mapping)),
             'fields': fields,
             'mapping_schema': {

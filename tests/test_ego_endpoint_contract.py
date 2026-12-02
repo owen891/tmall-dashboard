@@ -85,20 +85,42 @@ def test_app_endpoint_reports_missing_port(monkeypatch):
 
 # ---------- 端口解析优先级 ----------
 
+def test_resolve_port_explicit_reachable_wins(monkeypatch):
+    monkeypatch.setenv('TMALL_CDP_PORT', '9333')
+    monkeypatch.setattr(ego_browser, 'cdp_alive', lambda port: port == 9333)
+    monkeypatch.setattr(ego_browser, 'endpoint', lambda **kw: (_ for _ in ()).throw(
+        AssertionError('explicit endpoint must not consult 9222')))
+    assert ego_browser.resolve_port() == 9333
+
+
+def test_resolve_port_explicit_unreachable_raises_without_fallback(monkeypatch):
+    monkeypatch.setenv('TMALL_CDP_PORT', '9333')
+    monkeypatch.setattr(ego_browser, 'cdp_alive', lambda port: False)
+    monkeypatch.setattr(ego_browser, 'endpoint', lambda **kw: (_ for _ in ()).throw(
+        AssertionError('explicit endpoint must not consult 9222')))
+
+    with pytest.raises(RuntimeError, match='CDP_ENV_UNREACHABLE'):
+        ego_browser.resolve_port()
+
+
 def test_cdp_endpoint_prefers_live_endpoint(monkeypatch):
-    monkeypatch.setenv('TMALL_CDP_PORT', '9999')
+    monkeypatch.delenv('TMALL_CDP_PORT', raising=False)
     monkeypatch.setattr(ego_browser, 'resolve_port', lambda ensure_running=False: 9211)
     assert cdp_endpoint.port(0) == 9211
 
 
-def test_cdp_endpoint_falls_back_to_env(monkeypatch):
-    monkeypatch.setenv('TMALL_CDP_PORT', '9250')
+def test_cdp_endpoint_explicit_reachable_never_uses_other_endpoint(monkeypatch):
+    monkeypatch.setenv('TMALL_CDP_PORT', '9333')
+    monkeypatch.setattr(ego_browser, 'cdp_alive', lambda port: port == 9333)
+    monkeypatch.setattr(ego_browser, 'resolve_port', lambda ensure_running=False: 9222)
+    assert cdp_endpoint.port(0) == 9333
 
-    def boom(ensure_running=False):
-        raise RuntimeError('CDP_UNREACHABLE')
 
-    monkeypatch.setattr(ego_browser, 'resolve_port', boom)
-    assert cdp_endpoint.port(0) == 9250
+def test_cdp_endpoint_explicit_unreachable_fails_closed(monkeypatch):
+    monkeypatch.setenv('TMALL_CDP_PORT', '9333')
+    monkeypatch.setattr(ego_browser, 'cdp_alive', lambda port: False)
+    monkeypatch.setattr(ego_browser, 'resolve_port', lambda ensure_running=False: 9222)
+    assert cdp_endpoint.port(0) == 0
 
 
 def test_cdp_endpoint_falls_back_to_default(monkeypatch):
@@ -159,3 +181,88 @@ def test_json_via_browser_reports_risk_redirect(monkeypatch):
     with pytest.raises(RuntimeError) as exc:
         browser_fetch.json_via_browser('https://sycm.taobao.com/x.json', port=9222, retries=0)
     assert '被风控重定向' in str(exc.value)
+
+
+# ---------- 9333 隔离实例不得触碰 9222 的 ego_space ----------
+
+def test_isolated_auto_login_uses_9333_cdp_without_ego_space(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    import scripts.auto_login_wanxiangtai as auto_login
+
+    calls = []
+    fake_ego = SimpleNamespace(
+        available=lambda: calls.append('available') or True,
+        page_for=lambda url: calls.append(('page_for', url)) or {'target_id': 'USER-WINDOW'},
+    )
+    monkeypatch.setitem(sys.modules, 'ego_space', fake_ego)
+    monkeypatch.setattr(auto_login, 'CDP_PORT', 9333)
+    monkeypatch.setattr(auto_login, 'get_browser_ws', lambda: 'ws://127.0.0.1:9333/devtools/browser/fake')
+
+    class FakeWebSocket:
+        def __init__(self):
+            self.sent = None
+            self.closed = False
+
+        def send(self, payload):
+            self.sent = json.loads(payload)
+
+        def recv(self):
+            return json.dumps({'id': 1, 'result': {'targetId': 'ISOLATED-TAB'}})
+
+        def close(self):
+            self.closed = True
+
+    fake_ws = FakeWebSocket()
+    monkeypatch.setattr(auto_login.websocket, 'create_connection', lambda *a, **kw: fake_ws)
+
+    assert auto_login.create_tab('https://one.alimama.com/') == 'ISOLATED-TAB'
+    assert calls == []
+    assert fake_ws.sent['method'] == 'Target.createTarget'
+    assert fake_ws.sent['params']['background'] is True
+    assert fake_ws.closed is True
+
+
+def test_fetch_text_9333_stays_on_isolated_cdp(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    ego_calls = []
+    fake_ego = SimpleNamespace(
+        available=lambda: ego_calls.append('available') or True,
+        fetch_text=lambda *a, **kw: ego_calls.append('fetch_text') or (200, 'user-window', '{}'),
+    )
+    monkeypatch.setitem(sys.modules, 'ego_space', fake_ego)
+    seen = {}
+
+    def fake_pick_tab(port, host, referer=None):
+        seen['pick'] = (port, host, referer)
+        return 'ISOLATED-TAB'
+
+    class FakeCdp:
+        def __init__(self, port):
+            seen['cdp_port'] = port
+
+        def attach(self, target_id):
+            seen['attached'] = target_id
+            return self
+
+        def call(self, method, params=None, timeout=None):
+            assert method == 'Runtime.evaluate'
+            return {'result': {'value': json.dumps({
+                'status': 200,
+                'url': 'https://sycm.taobao.com/isolated.json',
+                'text': '{"ok":true}',
+            })}}
+
+    monkeypatch.setattr(browser_fetch, '_pick_tab', fake_pick_tab)
+    monkeypatch.setattr(ego_browser, 'Cdp', FakeCdp)
+
+    result = browser_fetch.fetch_text(
+        'https://sycm.taobao.com/isolated.json', port=9333, referer='https://sycm.taobao.com/'
+    )
+
+    assert result == (200, 'https://sycm.taobao.com/isolated.json', '{"ok":true}')
+    assert ego_calls == []
+    assert seen['cdp_port'] == 9333
+    assert seen['attached'] == 'ISOLATED-TAB'

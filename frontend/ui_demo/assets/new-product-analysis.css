@@ -1,0 +1,47 @@
+/* 新品分析：固定列宽，避免翻页/筛选时表格列宽随内容跳动。
+   只做布局约束，颜色与浮层仍走 tokens/components 契约。 */
+.npa-table {
+  table-layout: fixed;
+}
+
+.npa-table th,
+.npa-table td {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.npa-table .npa-title {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.npa-table .ui-product-identity__copy,
+.npa-table .product-identity,
+.npa-table .npa-product-cell {
+  min-width: 0;
+}
+.npa-table [data-tone="success"] { color: var(--success-text); }
+.npa-table [data-tone="warning"] { color: var(--warning-text); }
+.npa-table [data-tone="danger"] { color: var(--danger-text); }
+.npa-table [data-tone="muted"] { color: var(--text-muted); }
+
+.npa-trend {
+  display: block;
+  width: 132px;
+  height: 36px;
+  cursor: pointer;
+}
+
+.npa-trend:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.npa-table tr.npa-bucket-start td {
+  border-top: 2px solid var(--border-strong);
+}

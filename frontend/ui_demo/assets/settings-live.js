@@ -389,7 +389,7 @@
   const setScanStatus = (message) => { if (scanStatus) scanStatus.textContent = message || ''; };
   const setScanCapabilityState = () => {
     const enabled = scanState.environment?.can_manage !== false;
-    document.querySelectorAll('[data-scan-create], [data-scan-form] button[type="submit"], [data-settings-select-scan-folder]').forEach((element) => {
+    document.querySelectorAll('[data-scan-create], [data-scan-helper], [data-scan-helper-detect], [data-scan-form] button[type="submit"], [data-scan-helper-form] button[type="submit"], [data-settings-select-scan-folder]').forEach((element) => {
       element.disabled = !enabled;
       element.toggleAttribute('aria-disabled', !enabled);
     });
@@ -539,6 +539,8 @@
     await loadScanDetails(job);
   }
   document.querySelector('[data-scan-create]')?.addEventListener('click', () => { if (scanState.environment?.can_manage === false) return; openScanDialog(); });
+  // 弹窗与检测/提交逻辑已上移到 shell.js（数据工具箱与设置页共用），这里只在接入后刷新本页任务表。
+  window.addEventListener('scan-helper:applied', () => loadScanJobs().catch(() => {}));
   const settingsScanFolderButton = document.querySelector('[data-settings-select-scan-folder]');
   if (window.tmallDesktop?.selectScanFolder && settingsScanFolderButton) {
     settingsScanFolderButton.hidden = false;

@@ -18,6 +18,7 @@ _PUBLIC_APPLICATION_PAGES = frozenset({
     'analysis',
     'category-dashboard',
     'products',
+    'new-product-analysis',
     'promotion',
     'promotion-matrix',
     'new-products',

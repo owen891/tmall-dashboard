@@ -97,8 +97,8 @@ body[data-page="market-ranking"] .market-keyword-grid .ui-data-table { min-width
   body[data-page="market-ranking"] .market-chart-box .market-bar-row { margin-bottom: 6px; }
   body[data-page="market-ranking"] .market-chart-row .market-chart-box,
   body[data-page="market-ranking"] .market-keyword-grid .market-chart-box {
-    max-height: 360px;
-    overflow: auto;
+    max-height: none;
+    overflow: visible;
   }
   body[data-page="market-ranking"] .market-overlap-list {
     max-height: 240px;
@@ -155,4 +155,15 @@ body[data-page="market-ranking"] .market-keyword-grid .ui-data-table { min-width
   body[data-page="market-ranking"] .market-entity-row:hover { background: var(--surface-muted); }
   body[data-page="market-ranking"] .market-entry-card { border-color: transparent; }
   body[data-page="market-ranking"] .market-entry-card.is-active { border-color: var(--border-default); background: var(--brand-tint); }
+}
+
+/* 关键词洞察：数据源只有搜索词时，单列铺满 */
+body[data-page="market-ranking"] .market-keyword-grid.is-single { grid-template-columns: 1fr; }
+
+/* 表格空态压缩，避免整块空白 */
+body[data-page="market-ranking"] .ui-data-table .ui-empty-state { min-height: 96px; padding: 12px; }
+
+/* 中等宽度下趋势列表改为单列，避免两栏挤压 */
+@media (min-width: 901px) and (max-width: 1500px) {
+  body[data-page="market-ranking"] .market-entity-grid { grid-template-columns: 1fr; }
 }

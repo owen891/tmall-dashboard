@@ -77,8 +77,20 @@
   function renderSearchAnalysis(data) {
     const summary = data?.summary || {};
     const rows = Array.isArray(data?.daily_trend) ? data.daily_trend : [];
-    const hasSearchFact = summary.search_visitors != null || rows.some((item) => item.search_visitors != null);
-    setThemeStatus('[data-product-search-status]', hasSearchFact ? 'available' : 'missing-fields');
+    const searchFields = {
+      search_visitors: summary.search_visitors != null || rows.some((item) => item.search_visitors != null),
+      search_ratio: summary.search_ratio != null || rows.some((item) => item.search_ratio != null || (item.search_visitors != null && item.product_visitors != null)),
+      search_conversion: summary.search_conversion != null || rows.some((item) => item.search_conversion != null),
+      search_click_rate: summary.search_click_rate != null || rows.some((item) => item.search_click_rate != null),
+    };
+    const searchFieldLabels = { search_visitors: '搜索访客', search_ratio: '搜索占比', search_conversion: '搜索转化率', search_click_rate: '搜索点击率' };
+    const presentSearchFields = Object.values(searchFields).filter(Boolean).length;
+    const missingSearchFields = Object.entries(searchFields).filter(([, present]) => !present).map(([key]) => searchFieldLabels[key]);
+    const hasSearchFact = presentSearchFields > 0;
+    const searchStatus = presentSearchFields === 0 ? 'missing-fields' : (missingSearchFields.length ? 'partial' : 'available');
+    setThemeStatus('[data-product-search-status]', searchStatus);
+    const searchStatusNode = document.querySelector('[data-product-search-status]');
+    if (searchStatusNode) searchStatusNode.title = missingSearchFields.length ? `缺少：${missingSearchFields.join('、')}` : '搜索字段完整';
     const values = {
       search_visitors: summary.search_visitors,
       search_ratio: summary.search_ratio,
@@ -108,8 +120,9 @@
 
     const keywords = $('[data-product-search-keywords]');
     if (keywords) {
+      const missingNote = missingSearchFields.length ? `当前缺少：${missingSearchFields.join('、')}。` : '';
       keywords.textContent = hasSearchFact
-        ? '当前数据源提供商品级搜索汇总，但没有可验证的商品级关键词归因，暂不展示关键词排名或标题建议。'
+        ? `${missingNote}当前数据源提供商品级搜索汇总，但没有可验证的商品级关键词归因，暂不展示关键词排名或标题建议。`
         : '当前数据源没有可验证的商品级搜索字段，暂不展示搜索指标、关键词排名或标题建议。';
     }
   }
@@ -126,13 +139,20 @@
     };
     const formatters = { ad_spend: money, attributed_payment_amount: money, roi: (value) => value == null ? '--' : Number(value).toFixed(2), cvr: percent };
     Object.entries(values).forEach(([key, value]) => setText(`[data-product-promotion-kpi="${key}"]`, formatters[key](value)));
+    const scope = document.querySelector('[data-product-promotion-scope]');
+    if (scope) {
+      const billSpend = detailPayload?.data?.summary?.ad_spend;
+      const parts = ['以上为计划整体口径，含同计划其他商品，不能直接当作本商品花费。'];
+      if (billSpend != null) parts.push(`本商品账单推广花费 ${money(billSpend)}（成本结构口径）。`);
+      scope.textContent = parts.join(' ');
+    }
 
     const channels = $('[data-product-promotion-channels]');
     const channelRows = Array.isArray(data.channel_mix) ? data.channel_mix : [];
     if (channels) {
       replaceTableBody(channels, [
-        { key: 'channel', label: '渠道' }, { key: 'ad_spend', label: '推广花费', numeric: true },
-        { key: 'attributed_payment_amount', label: '推广成交', numeric: true }, { key: 'spend_share', label: '花费占比', numeric: true },
+        { key: 'channel', label: '渠道' }, { key: 'ad_spend', label: '计划花费', numeric: true },
+        { key: 'attributed_payment_amount', label: '计划成交', numeric: true }, { key: 'spend_share', label: '花费占比', numeric: true },
         { key: 'roi', label: 'ROI', numeric: true }, { key: 'ctr', label: '点击率', numeric: true }, { key: 'cvr', label: '转化率', numeric: true },
       ], channelRows.map((item) => ({ channel: item.channel || '--', ad_spend: money(item.ad_spend), attributed_payment_amount: money(item.attributed_payment_amount), spend_share: percent(item.spend_share), roi: item.roi == null ? '--' : Number(item.roi).toFixed(2), ctr: percent(item.ctr), cvr: percent(item.cvr) })), '暂无推广渠道数据');
     }
@@ -142,7 +162,7 @@
     if (campaigns) {
       replaceTableBody(campaigns, [
         { key: 'campaign', label: '计划' }, { key: 'channel', label: '渠道' }, { key: 'plan_type', label: '计划类型' },
-        { key: 'ad_spend', label: '推广花费', numeric: true }, { key: 'attributed_payment_amount', label: '推广成交', numeric: true },
+        { key: 'ad_spend', label: '计划花费', numeric: true }, { key: 'attributed_payment_amount', label: '计划成交', numeric: true },
         { key: 'roi', label: 'ROI', numeric: true }, { key: 'clicks', label: '点击量', numeric: true }, { key: 'cvr', label: '转化率', numeric: true },
       ], campaignRows, '暂无可下钻的推广计划', (item) => {
         const tr = document.createElement('tr');
@@ -490,7 +510,19 @@
     ], (rows || []).map((item) => { const metrics = item.metrics || {}; return { month: item.month || '--', net_sales: metrics.net_sales?.current == null ? '--' : money(metrics.net_sales.current), sales_change: pct(metrics.net_sales?.change_pct), visitor_change: pct(metrics.product_visitors?.change_pct), anomalies: item.anomalies?.join('、') || '无明显变化' }; }), '暂无周期对比数据');
     const summary = $('[data-product-detail-contribution]'); if (summary) { const latest = (contributions || []).at(-1); summary.replaceChildren(latest ? row('贡献分析（非因果）', latest.drivers.map((driver) => `${driver.metric}: ${driver.delta == null ? '--' : Number(driver.delta).toFixed(2)}`).join('、')) : row('贡献分析', '暂无可比较周期')); }
   }
-  function renderEvidence(summary) { const target = $('[data-product-detail-evidence]'); if (!target) return; const coverage = summary?.coverage || {}; target.replaceChildren(row('证据等级', summary?.level || '--'), row('覆盖范围', `${coverage.start || '--'} 至 ${coverage.end || '--'}（${coverage.days || 0} 天）`), row('数据来源', (summary?.sources || []).map((source) => `${source.source}: ${source.row_count}`).join('、') || '--'), row('缺失字段', (summary?.missing_fields || []).join('、') || '无'), row('限制说明', (summary?.unknowns || []).join('、') || '暂不支持严格因果归因')); }
+  function renderEvidence(summary) {
+    const target = $('[data-product-detail-evidence]');
+    if (!target) return;
+    const coverage = summary?.coverage || {};
+    target.replaceChildren(
+      row('日度事实证据等级', summary?.level || '--'),
+      row('覆盖范围', `${coverage.start || '--'} 至 ${coverage.end || '--'}（${coverage.days || 0} 天）`),
+      row('数据来源', (summary?.sources || []).map((source) => `${source.source}: ${source.row_count}`).join('、') || '--'),
+      row('日度事实缺失字段', (summary?.missing_fields || []).join('、') || '无'),
+      row('页面其他主题', '流量来源、SKU、地域、小时按各自主题单独判断；本等级不覆盖这些主题'),
+      row('限制说明', (summary?.unknowns || []).join('、') || '暂不支持严格因果归因'),
+    );
+  }
   function renderProblemContext(context) {
     const panel = $('[data-product-problem-context]');
     if (!panel) return;
@@ -575,20 +607,49 @@
     } catch (_) { /* 目标服务不可用时保留原提示 */ }
   }
 
-  // 成本结构（利润瀑布原料）：文字版一行，缺项跳过
+  // 成本结构：利润公式只扣五桶；平台费/售后损耗/推广花费是参考桶，
+  // 可能已包含在定制费用里，不能重复扣减。
   function renderCostStructure(structure) {
     const target = document.querySelector('[data-product-detail-info]');
     if (!target || !structure) return;
+    const toAmount = (value) => value == null || value === '' ? null : (Number.isFinite(Number(value)) ? Number(value) : null);
+    const netSales = toAmount(structure.net_sales);
+    const productCost = toAmount(structure.product_cost);
+    const salesCost = toAmount(structure.sales_cost);
+    const customCost = toAmount(structure.custom_cost);
+    const logisticsCost = toAmount(structure.logistics_cost);
+    const otherCost = toAmount(structure.other_cost) ?? 0;
+    const profit = toAmount(structure.operating_profit);
+    const hasFormula = [netSales, productCost, salesCost, customCost, logisticsCost].every((value) => value !== null);
+    if (hasFormula) {
+      const parts = [
+        `净销售额 ${money(netSales)}`,
+        `− 货品成本 ${money(productCost)}`,
+        `− 销售成本 ${money(salesCost)}`,
+        `− 定制成本 ${money(customCost)}`,
+        `− 物流成本 ${money(logisticsCost)}`,
+      ];
+      if (otherCost) parts.push(`− 其他成本 ${money(otherCost)}`);
+      parts.push(`= 利润 ${money(profit)}`);
+      target.appendChild(row('成本结构(支付)', parts.join(' ')));
+      const referenceItems = [
+        ['平台花费', structure.platform_fee], ['售后损耗', structure.after_sales_loss],
+        ['推广花费(账单)', structure.ad_spend],
+      ].filter(([, value]) => value != null && Number(value) !== 0);
+      const notes = [];
+      if (referenceItems.length) notes.push(`参考（不重复计入）：${referenceItems.map(([label, value]) => `${label} ${money(value)}`).join(' · ')}`);
+      const residual = profit == null ? null : profit - (netSales - productCost - salesCost - customCost - logisticsCost - otherCost);
+      if (residual != null && Math.abs(residual) >= 0.01) notes.push(`源表取整差额 ${residual > 0 ? '+' : '-'}${money(Math.abs(residual))}`);
+      if (notes.length) target.appendChild(row('成本口径说明', notes.join('；')));
+      return;
+    }
     const items = [
       ['货品成本', structure.product_cost], ['销售成本', structure.sales_cost],
       ['定制成本', structure.custom_cost], ['物流成本', structure.logistics_cost],
-      ['平台花费', structure.platform_fee], ['售后损耗', structure.after_sales_loss],
-      ['其他成本', structure.other_cost], ['推广花费(账单)', structure.ad_spend],
+      ['其他成本', structure.other_cost],
     ].filter(([, value]) => value != null && Number(value) !== 0);
     if (!items.length) return;
-    const parts = items.map(([label, value]) => `${label} ${money(value)}`).join(' · ');
-    const line = row('成本结构(支付)', `${parts} ⇒ 利润 ${money(structure.operating_profit)}`);
-    target.appendChild(line);
+    target.appendChild(row('成本结构(支付)', items.map(([label, value]) => `${label} ${money(value)}`).join(' · ')));
   }
 
   // 真缺失字段的「数据获取路径」提示（对齐 BI：缺数据的地方给入口，不静默 --）。
@@ -918,8 +979,16 @@
   DemoLabels.load().finally(load);
 
   // ========== KPI 数据下钻 ==========
-  const drillMetricLabels = { net_sales: '净销售额', payment_amount: '支付金额', payment_conversion_rate: '支付转化率', expense_ratio: '费比', average_order_value: '客单价' };
-  const drillMetricFormat = { net_sales: money, payment_amount: money, payment_conversion_rate: percent, expense_ratio: percent, average_order_value: money };
+  const Drill = window.ProductDetailDrill || null;
+  const drillMetricLabels = Drill?.METRIC_LABELS || {
+    net_sales: '净销售额', payment_amount: '支付金额', operating_profit: '利润(支付预估)',
+    payment_conversion_rate: '支付转化率', expense_ratio: '费比', average_order_value: '客单价',
+  };
+  const drillMetricFormat = {
+    net_sales: money, payment_amount: money, operating_profit: money,
+    payment_conversion_rate: percent, expense_ratio: percent, average_order_value: money,
+  };
+  const drillPeriodLabels = { daily: '日', weekly: '周', monthly: '月' };
   let drillCurrentMetric = null, drillCurrentPeriod = 'daily', drillChart = null;
   let drillDrawer = null;
 
@@ -956,79 +1025,155 @@
   }
 
   function getDrillValue(item, metric) {
-    if (metric === 'net_sales') return item.net_sales;
-    if (metric === 'payment_amount') return item.payment_amount;
-    if (metric === 'payment_conversion_rate') { const v = item.product_visitors || item.paid_ipv || 0; const b = item.payment_qty || item.paid_buyers || 0; return v > 0 ? b / v : null; }
-    if (metric === 'expense_ratio') { const p = item.payment_amount || 0; const s = item.ad_spend || 0; return p > 0 ? s / p : null; }
-    if (metric === 'average_order_value') { const q = item.payment_qty || item.paid_buyers || 0; const p = item.payment_amount || 0; return q > 0 ? p / q : null; }
-    return item[metric];
+    return Drill ? Drill.metricValue(item, metric) : null;
   }
 
   function aggregateDrillData(rows, period) {
-    if (period === 'daily') return rows;
-    const groups = {};
-    rows.forEach((item) => {
-      const d = new Date(item.date);
-      let key = period === 'weekly' ? (() => { const w = new Date(d); w.setDate(d.getDate() - d.getDay()); return w.toISOString().slice(0, 10); })() : item.date.slice(0, 7);
-      if (!groups[key]) groups[key] = { date: key, payment_amount: 0, net_sales: 0, product_visitors: 0, ad_spend: 0, payment_qty: 0 };
-      groups[key].payment_amount += Number(item.payment_amount) || 0;
-      groups[key].net_sales += Number(item.net_sales) || 0;
-      groups[key].product_visitors += Number(item.product_visitors) || 0;
-      groups[key].ad_spend += Number(item.ad_spend) || 0;
-      groups[key].payment_qty += Number(item.payment_qty) || 0;
+    return Drill ? Drill.aggregate(rows, period) : [];
+  }
+
+  function drillRange(rows) {
+    const coverage = detailPayload?.data?.evidence_summary?.coverage || {};
+    const dates = rows.map((item) => item.date).filter(Boolean).sort();
+    return {
+      start: selectedRange.startDate || coverage.start || dates[0] || '',
+      end: selectedRange.endDate || coverage.end || dates[dates.length - 1] || '',
+    };
+  }
+
+  function drillStatCard(label, value) {
+    const card = document.createElement('div');
+    card.className = 'drill-modal__stat';
+    const labelNode = document.createElement('div');
+    labelNode.className = 'drill-modal__stat-label';
+    labelNode.textContent = label;
+    const valueNode = document.createElement('div');
+    valueNode.className = 'drill-modal__stat-value';
+    valueNode.textContent = value;
+    card.append(labelNode, valueNode);
+    return card;
+  }
+
+  function setDrillEmpty(title, detail) {
+    const empty = document.querySelector('[data-drill-empty]');
+    if (!empty) return;
+    const titleNode = empty.querySelector('[data-drill-empty-title]');
+    const detailNode = empty.querySelector('[data-drill-empty-detail]');
+    if (titleNode) titleNode.textContent = title;
+    if (detailNode) detailNode.textContent = detail;
+    empty.hidden = false;
+  }
+
+  function setDrillPeriod(period, shouldRender = true) {
+    drillCurrentPeriod = drillPeriodLabels[period] ? period : 'daily';
+    document.querySelectorAll('[data-drill-period] [data-period]').forEach((button) => {
+      const active = button.dataset.period === drillCurrentPeriod;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-selected', active ? 'true' : 'false');
+      button.tabIndex = active ? 0 : -1;
     });
-    return Object.values(groups).sort((a, b) => a.date.localeCompare(b.date));
+    if (shouldRender) renderDrillContent();
   }
 
   function renderDrillContent() {
-    const metric = drillCurrentMetric, period = drillCurrentPeriod;
-    const trendRows = Array.isArray(detailPayload && detailPayload.daily_trend) ? detailPayload.daily_trend : [];
+    const metric = drillCurrentMetric;
+    const period = drillCurrentPeriod;
+    // 接口把日度明细放在 data.daily_trend 下；页面其余区块也用同一层路径。
+    // 旧代码读的是顶层 detailPayload.daily_trend，导致只要有数据也永远显示空态。
+    const trendRows = Array.isArray(detailPayload?.data?.daily_trend) ? detailPayload.data.daily_trend : [];
     const data = aggregateDrillData(trendRows, period);
-    const format = drillMetricFormat[metric] || ((v) => v == null ? '--' : v);
-    const values = data.map((item) => getDrillValue(item, metric)).filter((v) => v != null && !isNaN(v));
+    const summary = Drill ? Drill.summarize(data, metric) : null;
+    const format = drillMetricFormat[metric] || ((value) => value == null ? '--' : value);
     const stats = document.querySelector('[data-drill-stats]');
-    if (values.length) {
-      const avg = values.reduce((a, b) => a + b, 0) / values.length, max = Math.max(...values), min = Math.min(...values), latest = values[values.length - 1];
-      stats.innerHTML = '<div class="drill-modal__stat"><div class="drill-modal__stat-label">最新值</div><div class="drill-modal__stat-value">' + format(latest) + '</div></div><div class="drill-modal__stat"><div class="drill-modal__stat-label">平均值</div><div class="drill-modal__stat-value">' + format(avg) + '</div></div><div class="drill-modal__stat"><div class="drill-modal__stat-label">最高值</div><div class="drill-modal__stat-value">' + format(max) + '</div></div><div class="drill-modal__stat"><div class="drill-modal__stat-label">最低值</div><div class="drill-modal__stat-value">' + format(min) + '</div></div>';
-    } else {
-      stats.innerHTML = '<div class="drill-modal__stat" style="grid-column:1/-1;text-align:center;color:var(--text-secondary);">暂无数据</div>';
-    }
     const chartEl = document.querySelector('[data-drill-chart]');
-    disposeDrillChart();
-    if (window.echarts && data.length) {
-      drillChart = echarts.init(chartEl);
-      drillChart.setOption({
-        tooltip: { trigger: 'axis', formatter: function(params) { var p = params[0]; return p.name + '<br/>' + drillMetricLabels[metric] + ': ' + format(p.value); } },
-        grid: { left: 50, right: 20, top: 20, bottom: 40 },
-        xAxis: { type: 'category', data: data.map(function(d) { return d.date; }), axisLabel: { rotate: data.length > 14 ? 45 : 0, fontSize: 10 } },
-        yAxis: { type: 'value', axisLabel: { formatter: function(v) { return (metric === 'payment_conversion_rate' || metric === 'expense_ratio') ? (v * 100).toFixed(1) + '%' : (v >= 10000 ? (v / 10000).toFixed(1) + '万' : v.toFixed(0)); } } },
-        series: [{ name: drillMetricLabels[metric], type: 'line', smooth: true, data: data.map(function(d) { return getDrillValue(d, metric); }), areaStyle: { opacity: 0.1 }, lineStyle: { width: 2 }, itemStyle: { color: '#3b82f6' } }],
-      });
-    } else {
-      chartEl.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-secondary);">暂无趋势数据</div>';
-    }
     const table = document.querySelector('[data-drill-table]');
-    const rows = data.map(function(item, idx) {
-      const val = getDrillValue(item, metric);
-      const prev = idx > 0 ? getDrillValue(data[idx - 1], metric) : null;
-      const change = (prev != null && prev !== 0 && val != null) ? ((val - prev) / prev * 100) : null;
+    const tableWrap = document.querySelector('[data-drill-table-wrap]') || table?.closest('.ui-table-wrap');
+    const empty = document.querySelector('[data-drill-empty]');
+    const context = document.querySelector('[data-drill-context]');
+    const range = drillRange(trendRows);
+
+    if (context) {
+      const coverage = trendRows.length ? ` · 日度明细 ${trendRows.length} 天` : '';
+      context.textContent = range.start
+        ? `统计范围 ${range.start} 至 ${range.end}${coverage} · 当前粒度：${drillPeriodLabels[period]}`
+        : '统计范围不可用';
+    }
+
+    const unavailable = !summary;
+    [stats, chartEl, tableWrap].forEach((node) => { if (node) node.hidden = unavailable; });
+    if (empty) empty.hidden = !unavailable;
+
+    disposeDrillChart();
+    if (unavailable) {
+      if (table) {
+        replaceTableBody(table, [
+          { key: 'date', label: '周期' },
+          { key: 'value', label: '数值', numeric: true },
+          { key: 'change', label: '环比', numeric: true },
+        ], [], '');
+      }
+      if (!data.length) {
+        setDrillEmpty('当前范围没有日度明细', range.start
+          ? `${range.start} 至 ${range.end} 没有可用于趋势下钻的日度数据。请先核对「日度趋势」页签，或补采该区间的日度明细。`
+          : '未读取到日度明细，请先核对「日度趋势」页签的数据覆盖范围。');
+      } else {
+        setDrillEmpty('当前指标缺少必要字段', `${drillMetricLabels[metric] || metric} 缺少访客数、支付人数或净销售额，暂时无法计算趋势。`);
+      }
+      return;
+    }
+
+    if (stats) {
+      stats.replaceChildren(
+        drillStatCard('最新值', format(summary.latest)),
+        drillStatCard(summary.aggregateLabel, format(summary.aggregate)),
+        drillStatCard('最高值', format(summary.max)),
+        drillStatCard('最低值', format(summary.min)),
+      );
+    }
+
+    if (chartEl) {
+      chartEl.replaceChildren();
+      if (window.echarts) {
+        drillChart = window.echarts.init(chartEl);
+        drillChart.setOption({
+          tooltip: { trigger: 'axis', formatter: function (params) { var point = params[0]; return point.name + '<br/>' + (drillMetricLabels[metric] || metric) + ': ' + format(point.value); } },
+          grid: { left: 56, right: 24, top: 20, bottom: 44 },
+          xAxis: { type: 'category', boundaryGap: false, data: data.map((item) => item.label || item.date), axisLabel: { rotate: data.length > 14 ? 45 : 0, fontSize: 10 } },
+          yAxis: { type: 'value', axisLabel: { formatter: function (value) { return (metric === 'payment_conversion_rate' || metric === 'expense_ratio') ? (value * 100).toFixed(1) + '%' : (Math.abs(value) >= 10000 ? (value / 10000).toFixed(1) + '万' : Number(value).toFixed(0)); } } },
+          series: [{ name: drillMetricLabels[metric] || metric, type: 'line', smooth: true, connectNulls: false, data: data.map((item) => getDrillValue(item, metric)), areaStyle: { opacity: 0.1 }, lineStyle: { width: 2 }, itemStyle: { color: '#3b82f6' } }],
+        });
+        window.requestAnimationFrame(function () { if (drillChart) drillChart.resize(); });
+      } else {
+        const message = document.createElement('div');
+        message.className = 'drill-modal__chart-empty';
+        message.textContent = '图表组件未加载，明细见下方表格。';
+        chartEl.append(message);
+      }
+    }
+
+    const rows = data.map(function (item, index) {
+      const value = getDrillValue(item, metric);
+      const previous = index > 0 ? getDrillValue(data[index - 1], metric) : null;
+      const change = previous != null && previous !== 0 && value != null ? ((value - previous) / previous * 100) : null;
       return {
-        date: item.date,
-        value: format(val),
+        date: item.label || item.date,
+        value: format(value),
         change: change != null ? `${change > 0 ? '+' : ''}${change.toFixed(1)}%` : '--',
         changeValue: change,
       };
     });
-    replaceTableBody(table, [
-      { key: 'date', label: '周期' },
-      { key: 'value', label: '数值', numeric: true },
-      { key: 'change', label: '环比', numeric: true, render: (value, row) => {
-        const cell = document.createElement('span');
-        cell.textContent = value;
-        if (row.changeValue != null) cell.style.color = row.changeValue > 0 ? 'var(--success-text)' : 'var(--danger-text)';
-        return cell;
-      } },
-    ], rows, '暂无数据');
+    if (table) {
+      replaceTableBody(table, [
+        { key: 'date', label: '周期' },
+        { key: 'value', label: '数值', numeric: true },
+        { key: 'change', label: '环比', numeric: true, render: (value, row) => {
+          const cell = document.createElement('span');
+          cell.textContent = value;
+          if (row.changeValue != null) cell.style.color = row.changeValue > 0 ? 'var(--success-text)' : 'var(--danger-text)';
+          return cell;
+        } },
+      ], rows, '暂无数据');
+    }
   }
 
   function renderDrillModal(metric) {
@@ -1044,6 +1189,7 @@
       const modal = document.querySelector('[data-drill-modal]');
       if (modal) modal.hidden = false;
     }
+    setDrillPeriod(drillCurrentPeriod, false);
     renderDrillContent();
   }
   function closeDrillModal() {
@@ -1054,19 +1200,39 @@
   }
 
   initDrillDrawer();
-  document.querySelectorAll('[data-drill-metric]').forEach(function(card) { card.addEventListener('click', function() { renderDrillModal(card.dataset.drillMetric); }); });
+  document.querySelectorAll('[data-drill-metric]').forEach(function (card) {
+    const metric = card.dataset.drillMetric;
+    card.setAttribute('tabindex', '0');
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-haspopup', 'dialog');
+    card.setAttribute('aria-label', `查看${drillMetricLabels[metric] || metric}趋势`);
+    const open = function () { renderDrillModal(metric); };
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+        event.preventDefault();
+        open();
+      }
+    });
+  });
   var closeBtn = document.querySelector('[data-drill-close]'); if (closeBtn) closeBtn.addEventListener('click', closeDrillModal);
-  var modal = document.querySelector('[data-drill-modal]'); if (modal) modal.addEventListener('click', function(e) { if (e.target.dataset.drillModal !== undefined || e.target.dataset.drillOverlay !== undefined) closeDrillModal(); });
-  document.addEventListener('keydown', function(e) {
+  var modal = document.querySelector('[data-drill-modal]'); if (modal) modal.addEventListener('click', function (event) { if (event.target.dataset.drillModal !== undefined || event.target.dataset.drillOverlay !== undefined) closeDrillModal(); });
+  document.addEventListener('keydown', function (event) {
     const legacyModal = document.querySelector('[data-drill-modal]');
     const drawerOpen = Boolean(drillDrawer?.node && !drillDrawer.node.hidden);
-    if (e.key === 'Escape' && (drawerOpen || (legacyModal && !legacyModal.hidden))) closeDrillModal();
+    if (event.key === 'Escape' && (drawerOpen || (legacyModal && !legacyModal.hidden))) closeDrillModal();
   });
-  document.querySelectorAll('[data-drill-period]').forEach(function(tab) { tab.addEventListener('click', function() {
-    document.querySelectorAll('[data-drill-period]').forEach(function(t) { t.classList.remove('drill-modal__tab--active'); });
-    tab.classList.add('drill-modal__tab--active');
-    drillCurrentPeriod = tab.dataset.drillPeriod;
-    renderDrillContent();
-  }); });
-  window.addEventListener('resize', function() { if (drillChart) drillChart.resize(); });
+  document.querySelectorAll('[data-drill-period] [data-period]').forEach(function (button, index, buttons) {
+    button.addEventListener('click', function () { setDrillPeriod(button.dataset.period); });
+    button.addEventListener('keydown', function (event) {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      const direction = event.key === 'ArrowRight' ? 1 : -1;
+      const next = buttons[(index + direction + buttons.length) % buttons.length];
+      next.focus();
+      setDrillPeriod(next.dataset.period);
+    });
+  });
+  setDrillPeriod(drillCurrentPeriod, false);
+
 })();

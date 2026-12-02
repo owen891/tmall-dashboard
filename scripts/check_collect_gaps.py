@@ -422,7 +422,7 @@ def _expand_dates(args) -> list:
             raise SystemExit("--days 必须 >= 1")
         anchor = dt.date.fromisoformat(args.as_of) if args.as_of else dt.date.today()
         return [(anchor - dt.timedelta(days=offset)).isoformat()
-                for offset in range(args.days, 0, -1)]
+                for offset in range(args.days - 1, -1, -1)]
     dates = []
     for value in args.date:
         for part in str(value).split(","):
@@ -528,7 +528,11 @@ def main() -> int:
         print("需重跑汇总: " + ("是 " + ", ".join(result["aggregate_dates"])
                                 if result["aggregate_needed"] else "否"))
 
-    if args.fail_on_gap and (result["missing_sources"] or result["aggregate_needed"]):
+    if args.fail_on_gap and (
+            result["missing_sources"]
+            or result["aggregate_needed"]
+            or result["incomplete_partitions"]
+    ):
         return 3
     return 0
 

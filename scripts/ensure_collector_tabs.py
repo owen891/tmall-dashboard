@@ -36,12 +36,18 @@ import cdp_endpoint  # noqa: E402
 import ego_space  # noqa: E402
 
 
-def _open_tab_in_space(url: str) -> str | None:
+def _open_tab_in_space(url: str, port: int) -> str | None:
     """在 ego 采集空间（tmall-collect）开页面，返回 targetId；CLI 不可用返回 None。
 
     2026-11-03 用户反馈「不要影响我正常使用浏览器」：裸 CDP 的 Target.createTarget
     开出的标签不属于任何 task space，会落到用户窗口里。这里先走 ego 自己的空间。
+
+    2026-12-01：9333 是独立的 Agent 采集实例，不是用户当前 9222 窗口。不能在
+    9333 的页面上调用 ego_space（它可能仍绑定主实例），否则会污染用户窗口；因此
+    非 9222 端口直接交给调用方的后台 CDP createTarget 分支。
     """
+    if port != 9222:
+        return None
     try:
         if ego_space.available():
             return ego_space.page_for(url)["target_id"]
@@ -148,7 +154,7 @@ def main(argv=None) -> int:
             capped.append(key)
             continue
         try:
-            target_id = _open_tab_in_space(url)
+            target_id = _open_tab_in_space(url, args.port)
             if target_id is None:
                 if browser_ws is None:
                     browser_ws = _connect(version["webSocketDebuggerUrl"])

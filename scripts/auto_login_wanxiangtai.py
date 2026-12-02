@@ -39,7 +39,6 @@ _COLLECTORS_DIR = str(_PROJECT_ROOT / 'collectors')
 if _COLLECTORS_DIR not in sys.path:
     sys.path.append(_COLLECTORS_DIR)
 import cdp_endpoint  # noqa: E402  ego 每次启动都协商新端口
-import ego_space  # noqa: E402  页面开在 ego 采集空间里，不动用户窗口
 
 CDP_PORT = cdp_endpoint.port(int(os.environ.get('TMALL_CDP_PORT') or 9223))
 WXT_URL = 'https://one.alimama.com/'
@@ -87,12 +86,16 @@ def get_browser_ws():
 
 
 def create_tab(url):
-    """开会话页：优先落在 ego 采集空间（tmall-collect），不动用户当前窗口。"""
-    try:
-        if ego_space.available():
-            return ego_space.page_for(url)['target_id']
-    except Exception as exc:  # noqa: BLE001
-        print(f'[ego_space 开页失败，退回 CDP] {exc}', flush=True)
+    """开会话页：9222 可走采集空间；9333 隔离实例只走自己的 CDP。"""
+    # ego_space 绑定用户主实例 9222。专用实例 9333 必须通过自己的 CDP
+    # 创建后台 target，不能在隔离链里触碰用户窗口或读取错误的登录上下文。
+    if int(CDP_PORT) == 9222:
+        try:
+            import ego_space  # 仅主实例按需加载
+            if ego_space.available():
+                return ego_space.page_for(url)['target_id']
+        except Exception as exc:  # noqa: BLE001
+            print(f'[ego_space 开页失败，退回 CDP] {exc}', flush=True)
     ws = websocket.create_connection(get_browser_ws(), timeout=10, suppress_origin=True)
     ws.send(json.dumps({'id': 1, 'method': 'Target.createTarget', 'params': {'url': url, 'background': True}}))
     while True:

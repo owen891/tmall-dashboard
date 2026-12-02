@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -206,6 +207,21 @@ class AggregateAnchorTests(unittest.TestCase):
             (after.st_size, after.st_mtime_ns),
             '预览模式改动了数据库文件',
         )
+
+
+class DateExpansionTests(unittest.TestCase):
+    """The rolling window must include the requested as-of date."""
+
+    def test_days_range_includes_anchor_and_has_exact_length(self):
+        args = SimpleNamespace(days=30, date=None, as_of='2026-11-30')
+        dates = gaps._expand_dates(args)
+        self.assertEqual(len(dates), 30)
+        self.assertEqual(dates[0], '2026-11-01')
+        self.assertEqual(dates[-1], '2026-11-30')
+
+    def test_one_day_range_is_the_anchor(self):
+        args = SimpleNamespace(days=1, date=None, as_of='2026-11-30')
+        self.assertEqual(gaps._expand_dates(args), ['2026-11-30'])
 
 
 class PartitionAcceptanceTests(unittest.TestCase):
@@ -429,7 +445,7 @@ class LauncherDatePropagationTests(unittest.TestCase):
 
     def test_catchup_passes_target_date_to_collector(self):
         text = self._script('catchup_collect.ps1').read_text(encoding='utf-8-sig')
-        self.assertIn("-Start $Date -End $Date", text,
+        self.assertIn("@($missing) + @('-Start', $Date, '-End', $Date)", text,
                       'catchup must pass the requested date down to the collector')
 
     def test_catchup_propagates_aggregate_failure(self):

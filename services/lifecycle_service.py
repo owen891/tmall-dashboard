@@ -1,8 +1,15 @@
+import threading
 from datetime import date, timedelta
 
 from repos.lifecycle_repo import LifecycleRepo
 from services.classification_service import enabled_values, label_for
 from services.settings_service import settings_service
+from db import get_db, get_db_path, get_shop_id
+from utils.cache import cache as _cache, read_mutation_generation
+
+
+_LIST_LOCKS = {}
+_LIST_LOCKS_GUARD = threading.Lock()
 
 
 class LifecycleConflictError(ValueError):
@@ -134,15 +141,71 @@ class LifecycleService:
         }
 
     def list(self):
+        """全量生命周期评估，按库内容指纹缓存。
+
+        一次评估要把 daily_data 全量读进 Python 再逐品计算（2026-11-15 线上
+        实测 10,434 个商品 / 11.1 万~111 万行，冷调用约 11s）。而这份结果只随
+        导入、商品/画像/历史变更而变，同一份库内容重复计算纯属浪费。
+        缓存键 = 库路径 + mutation generation + 五张源表的「行标/计数」指纹：
+        任何写入都会改指纹（新行让 MAX(rowid) 变大、删行让 COUNT 变小），
+        因此不需要 TTL 也能保证不返回陈旧结果；TTL 只做内存兜底。
+        """
+        key = 'lifecycle-assessments:v1:%s:g%s:%s' % (
+            get_db_path(), read_mutation_generation(), self._fingerprint(),
+        )
+        cached = _cache.get(key)
+        if cached is not None:
+            return cached
+        # 单飞：一次全量评估要读 111 万行，多个标签页 / 复盘页 + 生命周期页
+        # 同时未命中时，不能让 N 个线程各扫一遍。按库路径加锁，后来者等结果。
+        with _LIST_LOCKS_GUARD:
+            lock = _LIST_LOCKS.get(get_db_path())
+            if lock is None:
+                lock = threading.Lock()
+                _LIST_LOCKS[get_db_path()] = lock
+        with lock:
+            cached = _cache.get(key)
+            if cached is not None:
+                return cached
+            result = self._compute_list()
+            _cache.set(key, result, 600)
+            return result
+
+    @staticmethod
+    def _fingerprint():
+        shop_id = get_shop_id()
+        with get_db() as connection:
+            row = connection.execute(
+                '''SELECT
+                     (SELECT COALESCE(MAX(rowid), 0) FROM daily_data WHERE shop_id = ?) AS daily,
+                     (SELECT COALESCE(MAX(rowid), 0) FROM monthly_data) AS monthly,
+                     (SELECT COALESCE(MAX(rowid), 0) FROM lifecycle_profiles) AS profiles,
+                     (SELECT COALESCE(MAX(rowid), 0) FROM lifecycle_history) AS history,
+                     (SELECT COUNT(*) FROM products) AS products,
+                     (SELECT COUNT(*) FROM lifecycle_profiles) AS profile_count''',
+                (shop_id,),
+            ).fetchone()
+        return tuple(row)
+
+    def _compute_list(self):
         context = LifecycleRepo.assessment_context()
         dictionaries = settings_service.get()['classification_dictionaries']
         return [self.assessment(product, context, dictionaries) for product in LifecycleRepo.product_rows()]
+
+    # 复盘页动辄传入 4000+ 商品，逐一作用域取数比全量还慢（见 lifecycle_repo
+    # 的 FULL_SCAN_THRESHOLD 注释）。超过这个数量时直接复用 list() 的全量结果
+    # 再过滤：两份结果来自同一次计算，且 list() 已按库内容指纹缓存，复盘页与
+    # 生命周期页共用同一份，先打开哪个都只付一次计算成本。
+    SHARED_LIST_THRESHOLD = 200
 
     def list_for_products(self, product_ids):
         """复盘只评估本期范围内的商品，算法、人工阶段与锁定均复用 assessment。"""
         product_ids = list(dict.fromkeys(str(pid) for pid in product_ids))
         if not product_ids:
             return []
+        if len(product_ids) > self.SHARED_LIST_THRESHOLD:
+            wanted = set(product_ids)
+            return [row for row in self.list() if str(row['product_id']) in wanted]
         context = LifecycleRepo.assessment_context(product_ids)
         dictionaries = settings_service.get()['classification_dictionaries']
         return [self.assessment(product, context, dictionaries)

@@ -32,8 +32,11 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-DEFAULT_KEEP_NEWEST = 3
-DEFAULT_MAX_TOTAL_BYTES = 20 * 1024 ** 3  # 20GB
+DEFAULT_KEEP_NEWEST = 1
+DEFAULT_MAX_TOTAL_BYTES = 40 * 1024 ** 3  # 40GB
+# 2026-11-16：保留下限由 3 代降为 1 代（用户要求「留一个备份就够了」）。
+# 仍可通过 config.yaml 的 data.min_backup_generations 调回更高值。
+DEFAULT_MIN_GENERATIONS = 1
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +58,19 @@ def retention_settings(config_path=None):
         return max(1, keep), max(0, int(cap_gb * 1024 ** 3))
     except Exception:
         return DEFAULT_KEEP_NEWEST, DEFAULT_MAX_TOTAL_BYTES
+
+
+def minimum_generations(config_path=None):
+    """保留下限（代）。默认 1；可用 config.yaml 的 data.min_backup_generations 覆盖。"""
+    try:
+        import yaml
+
+        path = Path(config_path) if config_path else Path(__file__).resolve().parents[1] / 'config.yaml'
+        with open(path, encoding='utf-8') as handle:
+            data = (yaml.safe_load(handle) or {}).get('data') or {}
+        return max(1, int(data.get('min_backup_generations') or DEFAULT_MIN_GENERATIONS))
+    except Exception:
+        return DEFAULT_MIN_GENERATIONS
 
 
 def _mtime(path):
@@ -257,7 +273,8 @@ def prune_verified_backups(backup_dir, keep_newest=DEFAULT_KEEP_NEWEST,
             warnings.append('BACKUP_SOURCE_SELECTION_REQUIRED: mixed source directory; nothing pruned')
     verified = [p for p in groups.get(source, []) if p.resolve() not in all_source_paths]
     verified.sort(key=lambda p: (_mtime(p), p.name), reverse=True)
-    keep = max(3, int(keep_newest))
+    minimum = minimum_generations()
+    keep = max(minimum, int(keep_newest))
     candidates = [p for p in verified if p.resolve() not in excluded]
     current = [p for p in verified if p.resolve() in excluded]
     retained = set(current + candidates[:max(0, keep - len(current))])
@@ -284,15 +301,15 @@ def prune_verified_backups(backup_dir, keep_newest=DEFAULT_KEEP_NEWEST,
                 if p.is_file() and p.resolve() not in all_source_paths)
     report.update({'source': str(source) if source else None,
                    'verified_generations': sum(p.exists() for p in verified),
-                   'minimum_generations': 3, 'keep_newest': keep,
+                   'minimum_generations': minimum, 'keep_newest': keep,
                    'total_bytes': total, 'capacity_scope': 'directory',
                    'max_total_bytes': max_total_bytes,
                    'over_capacity': total > max_total_bytes,
                    'legacy_structural_reverified': sorted(legacy_reverified)})
     if total > max_total_bytes:
         warnings.append(f'BACKUP_CAPACITY_CONFLICT: {total} > {max_total_bytes}; protected generations retained')
-    if report['verified_generations'] < 3:
-        warnings.append(f'BACKUP_GENERATIONS_PENDING: {report["verified_generations"]}/3 verified generations for selected source')
+    if report['verified_generations'] < keep:
+        warnings.append(f'BACKUP_GENERATIONS_PENDING: {report["verified_generations"]}/{keep} verified generations for selected source')
     report['warnings'] = warnings
     for warning in warnings:
         logger.warning(warning)

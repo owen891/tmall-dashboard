@@ -367,6 +367,82 @@ class PromotionRepo:
         return [dict(row) for row in rows]
 
     @staticmethod
+    def relation_pairs(start_date, end_date, filters=None):
+        """商品×计划关系：计划商品映射 + 计划级事实。
+
+        只使用 grain='campaign'，避免 campaign/unit 两级同时求和造成重复。
+        promotion_campaign_items 是当前快照，关系只对快照窗口成立。
+        """
+        shop_id = get_shop_id()
+        filters = filters or {}
+        where = [
+            'ci.shop_id = ?',
+            'f.shop_id = ?',
+            "f.grain = 'campaign'",
+        ]
+        params = [shop_id, shop_id]
+        if filters.get('channel'):
+            where.append('(f.channel = ? OR ci.channel = ?)')
+            params.extend([filters['channel'], filters['channel']])
+        if filters.get('campaign_id'):
+            where.append('ci.campaign_id = ?')
+            params.append(filters['campaign_id'])
+        if filters.get('product_id'):
+            where.append('ci.product_id = ?')
+            params.append(filters['product_id'])
+        search = str(filters.get('search') or '').strip()
+        if search:
+            like = f'%{search}%'
+            where.append(
+                "(ci.product_id LIKE ? OR ci.campaign_id LIKE ? OR "
+                "COALESCE(p.title, ci.product_name) LIKE ? OR ci.campaign_name LIKE ?)"
+            )
+            params.extend([like, like, like, like])
+        label = str(filters.get('shop_label') or '').strip()
+        if label and label != 'all':
+            where.append(
+                "(ci.product_id = '' OR (p.shop_label = ? OR "
+                "instr(',' || p.shop_label || ',', ',' || ? || ',') > 0))"
+            )
+            params.extend([label, label])
+
+        with get_db() as connection:
+            rows = connection.execute(
+                f"""SELECT ci.product_id,
+                           MAX(COALESCE(NULLIF(p.title, ''), ci.product_name)) AS product_name,
+                           ci.campaign_id,
+                           MAX(ci.campaign_name) AS campaign_name,
+                           MAX(ci.channel) AS channel,
+                           (SELECT COUNT(*) FROM promotion_campaign_items x
+                             WHERE x.shop_id = ci.shop_id
+                               AND x.campaign_id = ci.campaign_id) AS campaign_product_count,
+                           {PromotionRepo._coverage_select('f.')},
+                           SUM(f.ad_spend) AS ad_spend,
+                           SUM(f.attributed_payment_amount) AS attributed_payment_amount,
+                           SUM(f.impressions) AS impressions,
+                           SUM(f.clicks) AS clicks,
+                           SUM(f.payment_buyers) AS payment_buyers,
+                           SUM(f.direct_payment_amount) AS direct_payment_amount,
+                           SUM(f.indirect_payment_amount) AS indirect_payment_amount,
+                           SUM(f.cart_adds) AS cart_adds,
+                           SUM(f.new_buyers) AS new_buyers,
+                           MAX(f.source_batch_id) AS source_batch_id
+                    FROM promotion_campaign_items ci
+                    LEFT JOIN promotion_daily_facts f
+                        ON f.shop_id = ci.shop_id
+                       AND f.campaign_id = ci.campaign_id
+                       AND f.grain = 'campaign'
+                       AND f.date BETWEEN ? AND ?
+                    LEFT JOIN products p ON p.product_id = ci.product_id
+                    WHERE {' AND '.join(where)}
+                    GROUP BY ci.product_id, ci.campaign_id
+                    HAVING SUM(COALESCE(f.ad_spend, 0)) > 0
+                    ORDER BY ad_spend DESC, ci.campaign_id""",
+                [start_date, end_date, *params],
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @staticmethod
     def product_facts_for_product(start_date, end_date, product_id):
         """商品总账兜底：当计划映射没有有效事实时提供商品级推广汇总。"""
         shop_id = get_shop_id()

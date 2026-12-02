@@ -6,7 +6,7 @@ _run_init_migrations 全量建表/迁移 SQL。db.py 负责连接管理并委托
 """
 
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 def _schema_is_current(conn):
@@ -460,6 +460,7 @@ def _run_init_migrations(conn):
         content BLOB NOT NULL,
         mapping_json TEXT NOT NULL,
         quality_summary TEXT NOT NULL,
+        fixed_fields_json TEXT NOT NULL DEFAULT '{}',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_import_previews_created_at ON import_previews(created_at);
@@ -471,6 +472,7 @@ def _run_init_migrations(conn):
         file_pattern TEXT NOT NULL DEFAULT '*',
         source_type TEXT NOT NULL DEFAULT 'auto',
         mapping_template_json TEXT NOT NULL DEFAULT '{}',
+        fixed_fields_json TEXT NOT NULL DEFAULT '{}',
         cron_expr TEXT NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 1,
         status TEXT NOT NULL DEFAULT 'active',
@@ -626,6 +628,80 @@ def _run_init_migrations(conn):
     );
     CREATE INDEX IF NOT EXISTS idx_promotion_creative_daily_product
         ON promotion_creative_daily(shop_id, product_id, date);
+
+    -- 万相台关键词/人群/地域报表各自保留原始维度身份，不能继续坍缩到
+    -- promotion_daily_facts 的 unit/product grain（否则同一 plan×unit 下多个
+    -- 词/人群会互相覆盖，地域也没有落点）。
+    CREATE TABLE IF NOT EXISTS promotion_keyword_daily (
+        shop_id TEXT NOT NULL DEFAULT 'default',
+        date DATE NOT NULL,
+        channel TEXT NOT NULL,
+        campaign_id TEXT NOT NULL DEFAULT '',
+        unit_id TEXT NOT NULL DEFAULT '',
+        product_id TEXT NOT NULL DEFAULT '',
+        bidword_id TEXT NOT NULL,
+        bidword_name TEXT NOT NULL DEFAULT '',
+        ad_spend REAL,
+        attributed_payment_amount REAL,
+        impressions INTEGER,
+        clicks INTEGER,
+        payment_buyers INTEGER,
+        direct_payment_amount REAL,
+        indirect_payment_amount REAL,
+        cart_adds INTEGER,
+        cart_cost REAL,
+        new_buyers INTEGER,
+        source_batch_id TEXT,
+        PRIMARY KEY (shop_id, date, channel, campaign_id, unit_id, product_id, bidword_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_promotion_keyword_daily_date
+        ON promotion_keyword_daily(shop_id, date, bidword_id);
+
+    CREATE TABLE IF NOT EXISTS promotion_crowd_daily (
+        shop_id TEXT NOT NULL DEFAULT 'default',
+        date DATE NOT NULL,
+        channel TEXT NOT NULL,
+        campaign_id TEXT NOT NULL DEFAULT '',
+        unit_id TEXT NOT NULL DEFAULT '',
+        product_id TEXT NOT NULL DEFAULT '',
+        crowd_id TEXT NOT NULL,
+        crowd_name TEXT NOT NULL DEFAULT '',
+        ad_spend REAL,
+        attributed_payment_amount REAL,
+        impressions INTEGER,
+        clicks INTEGER,
+        payment_buyers INTEGER,
+        direct_payment_amount REAL,
+        indirect_payment_amount REAL,
+        cart_adds INTEGER,
+        cart_cost REAL,
+        new_buyers INTEGER,
+        source_batch_id TEXT,
+        PRIMARY KEY (shop_id, date, channel, campaign_id, unit_id, product_id, crowd_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_promotion_crowd_daily_date
+        ON promotion_crowd_daily(shop_id, date, crowd_id);
+
+    CREATE TABLE IF NOT EXISTS promotion_area_daily (
+        shop_id TEXT NOT NULL DEFAULT 'default',
+        date DATE NOT NULL,
+        channel TEXT NOT NULL,
+        province TEXT NOT NULL,
+        ad_spend REAL,
+        attributed_payment_amount REAL,
+        impressions INTEGER,
+        clicks INTEGER,
+        payment_buyers INTEGER,
+        direct_payment_amount REAL,
+        indirect_payment_amount REAL,
+        cart_adds INTEGER,
+        cart_cost REAL,
+        new_buyers INTEGER,
+        source_batch_id TEXT,
+        PRIMARY KEY (shop_id, date, channel, province)
+    );
+    CREATE INDEX IF NOT EXISTS idx_promotion_area_daily_date
+        ON promotion_area_daily(shop_id, date, province);
 
     CREATE TABLE IF NOT EXISTS promotion_campaign_items (
         shop_id TEXT NOT NULL DEFAULT 'default',
@@ -1511,6 +1587,8 @@ def _run_init_migrations(conn):
     import_preview_columns = {row[1] for row in cursor.fetchall()}
     if 'shop_id' not in import_preview_columns:
         cursor.execute("ALTER TABLE import_previews ADD COLUMN shop_id TEXT NOT NULL DEFAULT 'default'")
+    if 'fixed_fields_json' not in import_preview_columns:
+        cursor.execute("ALTER TABLE import_previews ADD COLUMN fixed_fields_json TEXT NOT NULL DEFAULT '{}'")
     cursor.execute('DROP INDEX IF EXISTS idx_import_previews_shop_created')
     cursor.execute('CREATE INDEX idx_import_previews_shop_created ON import_previews(shop_id, created_at DESC)')
 
@@ -1520,6 +1598,8 @@ def _run_init_migrations(conn):
     import_scan_job_columns = {row[1] for row in cursor.fetchall()}
     if 'shop_id' not in import_scan_job_columns:
         cursor.execute("ALTER TABLE import_scan_jobs ADD COLUMN shop_id TEXT NOT NULL DEFAULT 'default'")
+    if 'fixed_fields_json' not in import_scan_job_columns:
+        cursor.execute("ALTER TABLE import_scan_jobs ADD COLUMN fixed_fields_json TEXT NOT NULL DEFAULT '{}'")
     cursor.execute('DROP INDEX IF EXISTS idx_import_scan_jobs_shop_due')
     cursor.execute('CREATE INDEX idx_import_scan_jobs_shop_due ON import_scan_jobs(shop_id, enabled, status, next_run)')
 
@@ -2075,4 +2155,12 @@ def _run_init_migrations(conn):
         "INSERT OR REPLACE INTO schema_migrations(version, name, state) "
         "VALUES (?, ?, 'applied')",
         (SCHEMA_VERSION, 'collection_landing_layer'),
+    )
+
+    # 万相台关键词/人群/地域维度事实（schema v12）。保留原始 ID/名称，
+    # 供推广页新增维度视图与后续采集器写入。
+    cursor.execute(
+        "INSERT OR REPLACE INTO schema_migrations(version, name, state) "
+        "VALUES (?, ?, 'applied')",
+        (SCHEMA_VERSION, 'wanxiangtai_dimension_facts'),
     )

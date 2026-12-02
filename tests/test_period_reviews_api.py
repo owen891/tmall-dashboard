@@ -65,8 +65,8 @@ class PeriodReviewsTests(unittest.TestCase):
         months = self.client.get('/api/period-reviews/period-options?period_type=month').get_json()['data']['options']
         self.assertEqual(weeks[0], {
             'key': '2026-09-W4',
-            'label': '2026年9月第4周（09-25 ~ 09-30）',
-            'start': '2026-09-25',
+            'label': '2026年9月第4周（09-23 ~ 09-30）',
+            'start': '2026-09-23',
             'end': '2026-09-30',
         })
         self.assertIn('2026-09-W3', [item['key'] for item in weeks])
@@ -423,15 +423,15 @@ class PeriodReviewsTests(unittest.TestCase):
             },
         )
 
-        # 时间进度 = 周期结束日 / 当月天数：W3 结束于 9/24，9 月 30 天 → 24/30。
-        self.assertAlmostEqual(context['period']['time_progress'], 24 / 30, places=6)
+        # 时间进度 = 周期结束日 / 当月天数：W3 结束于 9/22，9 月 30 天 → 22/30。
+        self.assertAlmostEqual(context['period']['time_progress'], 22 / 30, places=6)
 
     def test_month_time_progress_matches_excel_weeks(self):
         """时间进度按「周期结束日 / 当月天数」算（结束日/当月天数，不看 today）。"""
         expected = {
             '2026-09-W1': 8 / 30,
-            '2026-09-W2': 16 / 30,
-            '2026-09-W3': 24 / 30,
+            '2026-09-W2': 15 / 30,
+            '2026-09-W3': 22 / 30,
             '2026-09-W4': 30 / 30,
         }
         for period_key, want in expected.items():
@@ -710,8 +710,8 @@ class PeriodReviewsTests(unittest.TestCase):
         self.assertIn('daily_data', payload['missing_inputs'])
         context = payload['data']['context']
         self.assertFalse(context['metrics']['has_data'])
-        self.assertEqual(context['period']['start'], '2026-09-17')
-        self.assertEqual(context['period']['end'], '2026-09-24')
+        self.assertEqual(context['period']['start'], '2026-09-16')
+        self.assertEqual(context['period']['end'], '2026-09-22')
         self.assertIsNone(context['target_path']['target'])
         self.assertEqual(context['products']['top'], [])
         self.assertEqual(context['alerts'], [])
@@ -869,7 +869,7 @@ class PeriodReviewsTests(unittest.TestCase):
         self.assertTrue(context['metrics']['has_data'])
         self.assertEqual(context['metrics']['coverage']['status'], 'partial')
         self.assertEqual(context['metrics']['coverage']['observed_days'], 2)
-        self.assertEqual(context['metrics']['coverage']['expected_days'], 8)
+        self.assertEqual(context['metrics']['coverage']['expected_days'], 7)
         self.assertEqual(context['metrics']['current']['gsv'], 3000)
         self.assertEqual(context['metrics']['current']['visitors'], 1000)
         self.assertAlmostEqual(context['metrics']['current']['conversion'], 0.15)
@@ -948,8 +948,8 @@ class PeriodReviewsTests(unittest.TestCase):
             ]
             connection.executemany(
                 '''INSERT INTO dmp_shop_items (run_id, end_date, period, item_id, title, row_json)
-                   VALUES (1, ?, 8, ?, ?, ?)''',
-                [('2026-09-24', pid, pid, _json.dumps(payload)) for pid, payload in rows],
+                   VALUES (1, ?, 7, ?, ?, ?)''',
+                [('2026-09-22', pid, pid, _json.dumps(payload)) for pid, payload in rows],
             )
             connection.commit()
 
@@ -958,7 +958,7 @@ class PeriodReviewsTests(unittest.TestCase):
         ).get_json()['data']['context']
         traffic = context['dimensions']['traffic']
         self.assertEqual(traffic['source'], 'dmp_shop_items')
-        self.assertEqual(traffic['snapshot_end_date'], '2026-09-24')
+        self.assertEqual(traffic['snapshot_end_date'], '2026-09-22')
         by_key = {item['key']: item for item in traffic['items']}
         self.assertEqual(by_key['search']['value'], 300)
         self.assertEqual(by_key['recommend']['value'], 200)
@@ -989,7 +989,7 @@ class PeriodReviewsTests(unittest.TestCase):
                    VALUES (?, ?, ?, ?, ?, ?)''',
                 ('dmp-mis', '2026-09-17', 1000, 100, 10, 40),
             )
-            # period=8 但窗口末日 09-19 ≠ 本期末日 09-24 → 不可用。
+            # period=8 但窗口末日 09-19 ≠ 本期末日 09-22 → 不可用。
             connection.execute(
                 '''INSERT INTO dmp_shop_items (run_id, end_date, period, item_id, title, row_json)
                    VALUES (1, ?, 8, ?, ?, ?)''',
@@ -1302,7 +1302,7 @@ class PeriodReviewsTests(unittest.TestCase):
                    VALUES (?, ?, ?, ?, ?, ?)''',
                 [
                     ('breakdown-gap', '2026-09-17', 1000, 900, 100, 10),
-                    # 缺 09-15 与 09-16（周内后两天）。
+                    # 缺 09-16 与 09-18~09-22（本周 7 天只 1 天有数据）。
                 ],
             )
             connection.commit()
@@ -1312,11 +1312,11 @@ class PeriodReviewsTests(unittest.TestCase):
         ).get_json()['data']['context']
         breakdown = context['breakdown']
         self.assertEqual(breakdown['grain'], 'day')
-        self.assertEqual(breakdown['expected_count'], 8)
+        self.assertEqual(breakdown['expected_count'], 7)
         self.assertEqual(breakdown['observed_count'], 1)
         self.assertEqual([row['label'] for row in breakdown['rows']], ['2026-09-17'])
         self.assertIn('2026-09-19', breakdown['missing_labels'])
-        self.assertEqual(len(breakdown['missing_labels']), 7)
+        self.assertEqual(len(breakdown['missing_labels']), 6)
 
     def test_summary_block_aggregates_base_and_channels(self):
         """本期汇总把基础数据一次算全（比率由聚合后分子/分母现算，非逐行平均），
@@ -1630,18 +1630,19 @@ class PeriodReviewsTests(unittest.TestCase):
         from datetime import date
         from services.period_review_service import resolve_period, resolve_compare
 
-        # today 挪进 W4 内（9/26 = W4 第 2 天）：基线窗口按已过天数截齐。
+        # today 挪进 W4 内（9/26 = W4 第 4 天）：基线窗口按已过天数截齐。
         current = resolve_period('week', '2026-09-W4', today=date(2026, 9, 26))
         previous = resolve_compare(current, 'previous')
         yoy = resolve_compare(current, 'yoy')
         custom = resolve_compare(current, 'custom', '2026-09-W3')
-        self.assertEqual((previous['start'], previous['end']), ('2026-09-17', '2026-09-18'))
-        self.assertEqual((yoy['start'], yoy['end']), ('2025-09-25', '2025-09-26'))
-        self.assertEqual((custom['start'], custom['end']), ('2026-09-17', '2026-09-18'))
+        self.assertEqual((previous['start'], previous['end']), ('2026-09-16', '2026-09-19'))
+        # 同比按 364 天（52 整周）对齐星期：2026-09-23 的同期是 2025-09-24。
+        self.assertEqual((yoy['start'], yoy['end']), ('2025-09-24', '2025-09-27'))
+        self.assertEqual((custom['start'], custom['end']), ('2026-09-16', '2026-09-19'))
 
         completed = resolve_period('week', '2026-09-W3', today=date(2026, 9, 26))
         full_previous = resolve_compare(completed, 'previous')
-        self.assertEqual((full_previous['start'], full_previous['end']), ('2026-09-09', '2026-09-16'))
+        self.assertEqual((full_previous['start'], full_previous['end']), ('2026-09-09', '2026-09-15'))
 
         # 不对比：没有基线，但仍然保留同比供参考
         context, gsv = self._gsv_item('&compare=none')

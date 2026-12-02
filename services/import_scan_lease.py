@@ -88,7 +88,7 @@ class ScanClaim:
                 or str(row['shop_id']) != self.shop_id
                 or str(batch.get('shop_id') or 'default') != self.shop_id
                 or row['source_hash'] != self.source_hash or batch['source_hash'] != self.source_hash
-                or row['source_type'] != batch['source_type']
+                or (row['source_type'] != 'auto' and row['source_type'] != batch['source_type'])
                 or row['source_filename'] != batch['source_filename']):
             raise ScanLeaseLost('SCAN_LEASE_LOST: job/file claim is expired, superseded or mismatched')
         # This renewal is part of the business transaction. No competing writer

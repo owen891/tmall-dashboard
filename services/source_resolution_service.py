@@ -177,8 +177,31 @@ def _threshold(field_key, values):
     return max(1.0, max(abs(v) for v in numbers) * 0.01)
 
 
+BI_API_BATCH_PREFIX = 'bi_api_'
+BI_SNAPSHOT_FINANCIAL_KEYS = (
+    'net_sales',
+    'ad_spend',
+    'product_cost',
+    'sales_cost',
+    'custom_cost',
+    'logistics_cost',
+    'other_cost',
+    'operating_profit',
+)
+
+
 def _candidate_source(row):
     return row['source_system'], row['source_type'], row['source_batch_id'], row['payload']
+
+
+def _is_complete_bi_snapshot_payload(payload):
+    """Whether a BI API row carries the full financial bucket contract.
+
+    The API did not always return cost/profit buckets.  Treating every
+    ``bi_api_*`` batch as partial is equally wrong: current payloads contain
+    all buckets and must not be displaced by an older Excel export.
+    """
+    return all(_present(payload.get(key)) for key in BI_SNAPSHOT_FINANCIAL_KEYS)
 
 
 def _row_value(row, key, default=None):
@@ -208,32 +231,48 @@ def _load_candidates(connection, product_id, stat_date, field_key, legacy=None, 
         source_batch_id = row['source_batch_id'] if hasattr(row, 'keys') else row[2]
         payload = json.loads(payload_json or '{}')
         if field_key in payload and _present(payload[field_key]):
-            candidates.append((source_system, source_type, source_batch_id, payload[field_key]))
+            candidates.append((
+                source_system,
+                source_type,
+                source_batch_id,
+                payload[field_key],
+                _is_complete_bi_snapshot_payload(payload),
+            ))
     if legacy and _present(legacy.get('value')):
-        legacy_tuple = (legacy['source_system'], 'legacy', None, legacy['value'])
+        legacy_tuple = (legacy['source_system'], 'legacy', None, legacy['value'], None)
         if not any(item[0] == legacy_tuple[0] and item[3] == legacy_tuple[3] for item in candidates):
             candidates.append(legacy_tuple)
     return candidates
 
 
 def _is_partial_bi_snapshot(item):
-    """True for the BI API re-collection written by collect_overview_full.py.
-
-    The BI API (`overViewPageList`) never returns the cost/profit bucket keys
-    (netHpCost / saleCost / zdyFyAll / deliverCost / otherCost / ptCost), while
-    the user-exported 商品总览 Excel does.  Both writers share the authoritative
-    snapshot source_type (see snapshot_source_types) and
-    source_system='business_advisor',
-    so without this discriminator the two are indistinguishable to _choose and
-    the more recently observed one wins -- letting a routine weekly re-collection
-    overwrite Excel costs and break the profit identity.  The API batch id is
-    always `bi_api_full_<date>.json`; Excel batches are content hashes or the
-    original file name.
-    """
+    """True only when a BI API row lacks the full financial contract."""
     if item[1] not in AUTHORITATIVE_SNAPSHOT_SOURCE_TYPES:
         return False
     batch_id = item[2]
-    return isinstance(batch_id, str) and batch_id.startswith('bi_api_')
+    if not (isinstance(batch_id, str) and batch_id.startswith(BI_API_BATCH_PREFIX)):
+        return False
+    # Four-field tuples are retained as a compatibility shape for callers that
+    # construct candidates manually; unknown API completeness stays partial.
+    return len(item) < 5 or item[4] is not True
+
+
+def _authoritative_snapshot_rank(item):
+    """Rank authoritative snapshots for overlapping fields.
+
+    A complete BI API payload is the current BI source of truth and outranks an
+    older Excel export even when Excel was observed later.  A workbook remains
+    the best available fallback when API is absent or incomplete, and Excel-only
+    fields continue to fall through to the workbook.  Incomplete API payloads
+    must never displace a complete workbook for fields they overlap.
+    """
+    if item[1] not in AUTHORITATIVE_SNAPSHOT_SOURCE_TYPES:
+        return 0
+    batch_id = item[2]
+    is_bi_api = isinstance(batch_id, str) and batch_id.startswith(BI_API_BATCH_PREFIX)
+    if is_bi_api:
+        return 2 if len(item) >= 5 and item[4] is True else 0
+    return 1
 
 
 def _choose(field_key, candidates):
@@ -249,12 +288,12 @@ def _choose(field_key, candidates):
     primary = PRIMARY_SOURCES.get(field_key)
     preferred = [item for item in candidates if item[0] == primary] if primary else []
     pool = authoritative or preferred or candidates
-    # Within an equal source priority, prefer the complete user-exported BI
-    # snapshot over the partial API snapshot.  Source priority still dominates,
-    # so a promotion_tool value is not displaced by a BI snapshot.
+    # Within an equal source priority, use an explicit snapshot hierarchy:
+    # complete BI API > workbook fallback > incomplete API.  Source priority
+    # still dominates outside the authoritative snapshot pool.
     pool = sorted(
         pool,
-        key=lambda item: (SOURCE_PRIORITY.get(item[0], 0), not _is_partial_bi_snapshot(item)),
+        key=lambda item: (SOURCE_PRIORITY.get(item[0], 0), _authoritative_snapshot_rank(item)),
         reverse=True,
     )
     selected = pool[0]
@@ -644,8 +683,8 @@ class SourceResolutionService:
                 'status': status,
                 'resolution_status': chosen['resolution_status'],
                 'observations': [
-                    {'source_system': source, 'value': value}
-                    for source, _, _, value in candidates
+                    {'source_system': item[0], 'value': item[3]}
+                    for item in candidates
                 ],
                 'threshold': chosen['threshold'],
             }

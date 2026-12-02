@@ -248,7 +248,9 @@ class ImportBackupRetentionContract(unittest.TestCase):
                     contextlib.redirect_stderr(io.StringIO()) as output:
                 call()
                 self.assertIn('BACKUP_CAPACITY_CONFLICT', output.getvalue())
-                self.assertEqual(len(self.verified()), 3)
+                # 2026-11-16：保留下限由 3 代降为 1 代（config: min_backup_generations），
+                # keep_newest=2 现在真的保留 2 代。
+                self.assertEqual(len(self.verified()), 2)
                 self.assertTrue(all(p.exists() for p in foreign))
                 self.assertEqual(unknown.read_bytes(), b'unknown')
 

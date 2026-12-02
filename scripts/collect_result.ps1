@@ -148,6 +148,57 @@ function Get-CollectRunExitCode {
     return 1
 }
 
+# 宽表导出把成功/无数据/超时都写在最后一行 JSON。父链不能只看 exit code：
+# 超时曾被记为 skipped 且退出 0，最终整条 BI 批显示成功。这里按目标日期做硬校验。
+function Get-WideExportValidation {
+    param(
+        [string]$Stdout = '',
+        [string]$TargetDate = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($Stdout)) {
+        return [ordered]@{ valid = $false; reason = 'missing_result_json'; detail = 'stdout 为空' }
+    }
+    if ([string]::IsNullOrWhiteSpace($TargetDate)) {
+        return [ordered]@{ valid = $false; reason = 'target_date_missing'; detail = '父链未提供宽表目标日期' }
+    }
+
+    $payload = $null
+    $lines = @($Stdout -split "`r?`n")
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        $line = $lines[$i].Trim()
+        if (-not ($line.StartsWith('{') -and $line.EndsWith('}'))) { continue }
+        try { $candidate = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+        if ($null -ne $candidate -and $null -ne $candidate.PSObject.Properties['ok']) {
+            $payload = $candidate
+            break
+        }
+    }
+    if ($null -eq $payload) {
+        return [ordered]@{ valid = $false; reason = 'missing_result_json'; detail = '未找到宽表结果 JSON' }
+    }
+    if ([bool]$payload.session_kicked) {
+        return [ordered]@{ valid = $false; reason = 'session_kicked'; detail = 'BI 会话被顶下线' }
+    }
+
+    $failed = if ($null -ne $payload.failed) { [int]$payload.failed } else { 0 }
+    $failedDates = @($payload.failed_dates | ForEach-Object { [string]$_ })
+    if ($failed -gt 0 -or $failedDates -contains $TargetDate) {
+        return [ordered]@{ valid = $false; reason = 'export_failed'; detail = "failed=$failed" }
+    }
+    $notAttempted = @($payload.not_attempted | ForEach-Object { [string]$_ })
+    if ($notAttempted -contains $TargetDate) {
+        return [ordered]@{ valid = $false; reason = 'target_date_not_attempted'; detail = $TargetDate }
+    }
+
+    $okDates = @($payload.ok_dates | ForEach-Object { [string]$_ })
+    if ($okDates -contains $TargetDate) {
+        return [ordered]@{ valid = $true; reason = ''; detail = "ok_dates contains $TargetDate" }
+    }
+    $skippedDates = @($payload.skipped_dates | ForEach-Object { [string]$_ })
+    $reason = if ($skippedDates -contains $TargetDate) { 'target_date_skipped' } else { 'target_date_not_ok' }
+    return [ordered]@{ valid = $false; reason = $reason; detail = "ok_dates=$($okDates -join ',')" }
+}
+
 # 供其它脚本读取上游结果文件（例如 daily_collect_all 读 run_daily_collect 的结果）。
 function Read-CollectRunResult {
     param([Parameter(Mandatory = $true)] [string]$Path)

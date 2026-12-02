@@ -17,7 +17,6 @@
         <div class="demo-page__actions"><button class="ui-button ui-button--ghost" type="button" data-settings-dialog-open="formula"><i data-lucide="dollar-sign"></i>指标口径</button></div>
       </div>
 
-
       
 
       <div class="settings-workspace">
@@ -117,7 +116,7 @@
       </section>
 
       <section class="ui-panel" id="settings-import-scans" aria-labelledby="importScanTitle" data-settings-tab-panel="scans">
-        <div class="panel__header"><div><h3 class="panel__title" id="importScanTitle">本地导入扫描</h3><p class="panel__hint">按计划扫描本机固定文件夹，复用导入预览、质量校验和批次审计。</p><p class="panel__hint" data-scan-environment aria-live="polite">正在读取扫描环境…</p></div><span class="ui-badge ui-badge--info" data-scan-count>--</span><button class="ui-button" type="button" data-scan-create><i data-lucide="plus"></i>新增任务</button></div>
+        <div class="panel__header"><div><h3 class="panel__title" id="importScanTitle">本地导入扫描</h3><p class="panel__hint">按计划扫描本机固定文件夹，复用导入预览、质量校验和批次审计。</p><p class="panel__hint" data-scan-environment aria-live="polite">正在读取扫描环境…</p></div><span class="ui-badge ui-badge--info" data-scan-count>--</span><button class="ui-button" type="button" data-scan-helper><i data-lucide="download"></i>接入下载助手</button><button class="ui-button" type="button" data-scan-create><i data-lucide="plus"></i>新增任务</button></div>
         <div class="ui-table-wrap"><table class="ui-data-table"><thead><tr><th>任务</th><th>来源</th><th>计划</th><th>状态</th><th>最近运行</th><th>操作</th></tr></thead><tbody data-scan-jobs><tr><td colspan="6">加载中…</td></tr></tbody></table></div>
         <p class="panel__hint" data-scan-status role="status" aria-live="polite"></p>
       </section>
@@ -155,6 +154,7 @@
       <div class="modal-form__footer"><button class="ui-button" type="button" data-scan-close>取消</button><button class="ui-button ui-button--primary" type="submit">保存任务</button></div>
     </form>
   </dialog>
+
   <datalist id="scan-file-patterns">
     <option value="*.xlsx;*.xls;*.csv;*.zip">全部常用格式</option>
     <option value="*.xlsx">Excel 工作簿 (.xlsx)</option>
@@ -167,6 +167,6 @@
     <div class="modal-form__body"><h4>最近运行</h4><div class="ui-table-wrap"><table class="ui-data-table"><thead><tr><th>开始时间</th><th>状态</th><th>导入</th><th>阻塞</th><th>失败</th></tr></thead><tbody data-scan-runs></tbody></table></div><h4>发现文件</h4><div class="ui-table-wrap"><table class="ui-data-table"><thead><tr><th>文件</th><th>状态</th><th>批次</th><th>更新时间</th><th>操作</th></tr></thead><tbody data-scan-files></tbody></table></div></div>
     <div class="modal-form__footer"><button class="ui-button" type="button" data-scan-detail-close>关闭</button></div>
   </dialog>
-  <script src="../assets/api.js?v=20261001j"></script><script src="../assets/navigation.js?v=20261011a"></script><script src="../assets/labels.js?v=20261001j"></script><script src="../assets/shell.js?v=20261011a"></script><script src="../assets/ui-components.js?v=20261003a"></script><script src="../assets/field-selector.js?v=20261001j"></script><script src="../assets/alert-rules.js?v=20261001j"></script><script src="../assets/format.js?v=20261011a"></script><script src="../assets/settings-live.js?v=20261001j"></script>
+  <script src="../assets/api.js?v=20261001j"></script><script src="../assets/navigation.js?v=20261011a"></script><script src="../assets/labels.js?v=20261001j"></script><script src="../assets/shell.js?v=20261011a"></script><script src="../assets/ui-components.js?v=20261003a"></script><script src="../assets/field-selector.js?v=20261001j"></script><script src="../assets/alert-rules.js?v=20261001j"></script><script src="../assets/format.js?v=20261011a"></script><script src="../assets/settings-live.js?v=20261115c"></script>
 </body>
 </html>

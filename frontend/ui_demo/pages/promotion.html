@@ -47,6 +47,11 @@
           <button type="button" aria-pressed="true" data-promotion-view="overview"><i data-lucide="layout-dashboard"></i>总览</button>
           <button type="button" aria-pressed="false" data-promotion-view="plans"><i data-lucide="list-filter"></i>计划</button>
       <button type="button" aria-pressed="false" data-promotion-view="products"><i data-lucide="package"></i>商品</button>
+          <button type="button" aria-pressed="false" data-promotion-view="keywords"><i data-lucide="key"></i>关键词</button>
+          <button type="button" aria-pressed="false" data-promotion-view="crowd"><i data-lucide="users"></i>人群</button>
+          <button type="button" aria-pressed="false" data-promotion-view="areas"><i data-lucide="map"></i>地域</button>
+          <button type="button" aria-pressed="false" data-promotion-view="units"><i data-lucide="list"></i>单元</button>
+          <button type="button" aria-pressed="false" data-promotion-view="relations"><i data-lucide="git-branch"></i>关系</button>
 
                   </div>
 
@@ -201,6 +206,12 @@
         </section>
         </div>
 
+        <div data-promotion-view-panel="keywords" hidden></div>
+        <div data-promotion-view-panel="crowd" hidden></div>
+        <div data-promotion-view-panel="areas" hidden></div>
+        <div data-promotion-view-panel="units" hidden></div>
+        <div data-promotion-view-panel="relations" hidden></div>
+
       </main>
     </div>
   </div>
@@ -279,5 +290,7 @@
   <script src="../assets/product-detail-dialog.js?v=20261001j"></script>
   <script src="../assets/format.js?v=20261011a"></script><script src="../assets/promotion-live.js?v=20261018-value-state"></script>
   <script src="../assets/promotion-views-live.js?v=20261001j"></script>
+  <script src="../assets/promotion-dimensions-live.js?v=20261115-dimensions"></script>
+  <script src="../assets/promotion-relations-live.js?v=20261115-relations"></script>
 </body>
 </html>

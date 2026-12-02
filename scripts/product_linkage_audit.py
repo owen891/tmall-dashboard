@@ -39,6 +39,8 @@ PRODUCT_SOURCES = (
     "promotion_campaign_items",
     "promotion_creatives",
     "promotion_creative_daily",
+    "promotion_keyword_daily",
+    "promotion_crowd_daily",
 )
 
 
@@ -109,6 +111,8 @@ def _classify(
             "promotion_campaign_items",
             "promotion_creatives",
             "promotion_creative_daily",
+            "promotion_keyword_daily",
+            "promotion_crowd_daily",
         )
     ):
         return "catalog_backfill_candidate", "identifier exists in another local product source"

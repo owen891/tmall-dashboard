@@ -13,7 +13,7 @@ import calendar
 import logging
 from datetime import date, datetime, timedelta
 
-from db import get_db
+from db import get_db, get_db_path
 from services.category_mode_service import mode_to_label
 from services import category_analysis_service as category_service
 # 市场分级算法（8大归类 / 词根需求 / 蓝海机会 / 趋势节点 / 竞店爆品）已投产于市场排行页，
@@ -116,10 +116,74 @@ def _breakdown_baselines(period, compare):
     return _summary_baselines(period, compare)
 
 
+CONTEXT_CACHE_TTL_SECONDS = 180
+
+
+def _context_fingerprint():
+    """复盘上下文依赖的源表的「行标/计数」指纹。
+
+    只看 mutation_generation 不够：测试与部分维护脚本会直接写库而不 bump
+    代数，那样的写入必须也能让缓存失效。MAX(rowid) 随新增行变大、COUNT(*)
+    随删行变小，两者都变了才可能复用旧结果。
+    """
+    with get_db() as conn:
+        row = conn.execute(
+            '''SELECT
+                 (SELECT COALESCE(MAX(rowid), 0) FROM daily_data) AS daily_rowid,
+                 (SELECT COALESCE(MAX(rowid), 0) FROM monthly_data) AS monthly_rowid,
+                 (SELECT COALESCE(MAX(rowid), 0) FROM promotion_daily_facts) AS promotion_rowid,
+                 (SELECT COALESCE(MAX(rowid), 0) FROM store_daily_facts) AS store_rowid,
+                 (SELECT COALESCE(MAX(rowid), 0) FROM period_reviews) AS review_rowid,
+                 (SELECT COUNT(*) FROM period_reviews) AS review_count,
+                 (SELECT COALESCE(MAX(rowid), 0) FROM products) AS product_rowid,
+                 (SELECT COUNT(*) FROM products) AS product_count,
+                 (SELECT COALESCE(MAX(rowid), 0) FROM lifecycle_history) AS lifecycle_history_rowid,
+                 (SELECT COUNT(*) FROM lifecycle_profiles) AS profile_count,
+                 (SELECT COALESCE(MAX(updated_at), '') FROM lifecycle_profiles) AS profile_updated'''
+        ).fetchone()
+    return tuple(row)
+
+
 def build_context(period_type, period_key, saved_target=None, category_mode=None,
                   compare_mode=None, compare_period_key=None, today=None,
                   saved_review=None):
-    """聚合某一周期的复盘素材。
+    """聚合某一周期的复盘素材（按库内容指纹缓存：冷计算 12~17s，命中约 0.2s）。
+"""
+    import json as _json
+    from utils.cache import cache as _cache, read_mutation_generation
+
+    key = None
+    try:
+        key = 'period-context:v1:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s' % (
+            get_db_path(), read_mutation_generation(), _context_fingerprint(),
+            period_type, period_key, category_mode, compare_mode, compare_period_key,
+            today or date.today().isoformat(),
+            _json.dumps([saved_target, saved_review], sort_keys=True, default=str),
+        )
+        cached = _cache.get(key)
+    except Exception:
+        # 指纹算不出来就退回不缓存，绝不让缓存影响正确性。
+        cached = None
+        key = None
+    if cached is not None:
+        return cached
+    result = _build_context(
+        period_type, period_key, saved_target=saved_target, category_mode=category_mode,
+        compare_mode=compare_mode, compare_period_key=compare_period_key, today=today,
+        saved_review=saved_review,
+    )
+    if key is not None:
+        try:
+            _cache.set(key, result, CONTEXT_CACHE_TTL_SECONDS)
+        except Exception:
+            pass
+    return result
+
+
+def _build_context(period_type, period_key, saved_target=None, category_mode=None,
+                   compare_mode=None, compare_period_key=None, today=None,
+                   saved_review=None):
+    """聚合某一周期的复盘素材（未缓存的实现）。
 
     saved_target 为复盘里人工填写的销售额目标，优先级最高。
     saved_review 为该期已保存的整行复盘记录（含利润/推广费/净费比目标），

@@ -67,9 +67,10 @@ class BackupRetentionEnforcementTests(unittest.TestCase):
             self.assertTrue((self.backup_dir / f'dashboard-{index}.db').exists())
 
     def test_keep_newest_counts_protected_towards_the_cap(self):
-        """Formal policy clamps old keep=1/2 to three VERIFIED generations.
+        """keep_newest 是裁剪后保留的 VERIFIED 代数。
 
-        Generic C1-C6 behavior remains covered unchanged in semantics tests.
+        2026-11-16 起保留下限由 3 代降为 1 代（config: min_backup_generations），
+        所以 keep=2 真的保留 2 代；C1/C2 语义本身不变。
         """
         from scripts import backup_retention
         from scripts.backup_database import backup_database
@@ -80,9 +81,11 @@ class BackupRetentionEnforcementTests(unittest.TestCase):
         with mock.patch.object(backup_retention, 'retention_settings', return_value=(2, 1024 ** 3)):
             report = backup_database(self.source, self.backup_dir / 'dashboard-new.db')
         self.assertTrue(report['ok'])
-        self.assertEqual(report['retention']['keep_newest'], 3)
-        self.assertEqual(report['retention']['verified_generations'], 3)
-        self.assertEqual({Path(item).name for item in report['pruned']}, {'verified-0.db'})
+        self.assertEqual(report['retention']['keep_newest'], 2)
+        self.assertEqual(report['retention']['minimum_generations'], 1)
+        self.assertEqual(report['retention']['verified_generations'], 2)
+        self.assertEqual({Path(item).name for item in report['pruned']},
+                         {'verified-0.db', 'verified-1.db'})
 
     def test_prune_failure_does_not_break_backup(self):
         from scripts import backup_retention

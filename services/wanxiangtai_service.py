@@ -56,9 +56,9 @@ REPORT_TYPE_GRAIN = {
     'campaign': 'campaign',
     'adgroup': 'unit',
     'unit': 'unit',
-    'bidword': 'unit',
-    'crowd': 'unit',
     'product': 'product',
+    # bidword / crowd / area 不再映射到 promotion_daily_facts：
+    # 它们各自有独立事实表，否则多个词/人群/省份会坍缩到同一 unit 主键。
 }
 
 
@@ -112,9 +112,33 @@ class WanxiangtaiService:
         data = payload.get('data') or {}
         rows = data.get('list') or []
 
-        result = {'facts': [], 'creatives': [], 'campaign_items': [], 'leads': []}
+        result = {
+            'facts': [], 'creatives': [], 'campaign_items': [], 'leads': [],
+            'keywords': [], 'crowds': [], 'areas': [],
+        }
         for idx, row in enumerate(rows):
             try:
+                # 关键词/人群/地域报表保留原始维度身份，写入各自的日事实表；
+                # 不再调用 _row_to_fact，避免把不同词/人群/省份压成同一条
+                # unit/product 行后互相覆盖。
+                if report_type == 'bidword':
+                    keyword = WanxiangtaiService._row_to_keyword(
+                        row, split_type, start_date, end_date, idx)
+                    if keyword:
+                        result['keywords'].append(keyword)
+                    continue
+                if report_type == 'crowd':
+                    crowd = WanxiangtaiService._row_to_crowd(
+                        row, split_type, start_date, end_date, idx)
+                    if crowd:
+                        result['crowds'].append(crowd)
+                    continue
+                if report_type == 'area':
+                    area = WanxiangtaiService._row_to_area(
+                        row, split_type, start_date, end_date, idx)
+                    if area:
+                        result['areas'].append(area)
+                    continue
                 if report_type == 'creative':
                     creative = WanxiangtaiService._row_to_creative(row)
                     fact = None
@@ -345,6 +369,120 @@ class WanxiangtaiService:
             'payment_amount': WanxiangtaiService._to_float(row.get('alipayInshopAmt')),
             'payment_orders': WanxiangtaiService._to_int(row.get('alipayInshopNum')),
             'cart_adds': WanxiangtaiService._to_int(row.get('cartInshopNum')),
+        }
+
+    @staticmethod
+    def _dimension_metrics(row: dict) -> dict:
+        """关键词/人群/地域共用的指标映射，字段口径与主事实表一致。"""
+        return {
+            'ad_spend': WanxiangtaiService._to_float(row.get('charge')),
+            'attributed_payment_amount': WanxiangtaiService._to_float(row.get('alipayInshopAmt')),
+            'impressions': WanxiangtaiService._to_int(
+                row.get('adPv') if row.get('adPv') is not None else row.get('impressions')),
+            'clicks': WanxiangtaiService._to_int(row.get('click')),
+            'payment_buyers': WanxiangtaiService._to_int(row.get('alipayInshopNum')),
+            'direct_payment_amount': WanxiangtaiService._to_float(row.get('alipayDirAmt')),
+            'indirect_payment_amount': None,
+            'cart_adds': WanxiangtaiService._to_int(row.get('cartInshopNum')),
+            'cart_cost': WanxiangtaiService._to_float(row.get('cartCost')),
+            'new_buyers': WanxiangtaiService._to_int(row.get('newAlipayInshopNum')),
+        }
+
+    @staticmethod
+    def _row_to_keyword(row: dict, split_type: str, start_date: str,
+                        end_date: str, row_index: int) -> dict | None:
+        """将 bidword 报表行转换为 promotion_keyword_daily 行。
+
+        关键词报表的维度身份是 bidwordId，不能复用 unit_id；同一单元下多个
+        关键词的花费必须分别保留，否则推广页的词级分析会互相覆盖。
+        """
+        bidword_id = str(
+            row.get('bidwordId') or row.get('keywordId') or row.get('wordId')
+            or row.get('bidword_id') or ''
+        )
+        if not bidword_id:
+            return None
+        fact_date = WanxiangtaiService._extract_date(
+            row, split_type, start_date, end_date, row_index)
+        if not fact_date:
+            return None
+        metrics = WanxiangtaiService._dimension_metrics(row)
+        if metrics['ad_spend'] is None and metrics['attributed_payment_amount'] is None:
+            return None
+        return {
+            'date': fact_date,
+            'channel': WanxiangtaiService._extract_channel(row, 'bidword'),
+            'campaign_id': str(row.get('campaignId') or row.get('campaign_id') or ''),
+            'unit_id': str(row.get('adgroupId') or row.get('unitId') or row.get('unit_id') or ''),
+            'product_id': str(
+                row.get('promotionId') or row.get('itemId')
+                or row.get('productId') or row.get('product_id') or ''
+            ),
+            'bidword_id': bidword_id,
+            'bidword_name': str(
+                row.get('bidwordName') or row.get('keywordName')
+                or row.get('wordName') or row.get('bidword_name') or ''
+            ),
+            **metrics,
+        }
+
+    @staticmethod
+    def _row_to_crowd(row: dict, split_type: str, start_date: str,
+                      end_date: str, row_index: int) -> dict | None:
+        """将 crowd 报表行转换为 promotion_crowd_daily 行。"""
+        crowd_id = str(
+            row.get('crowdId') or row.get('crowd_id')
+            or row.get('audienceId') or row.get('audience_id') or ''
+        )
+        if not crowd_id:
+            return None
+        fact_date = WanxiangtaiService._extract_date(
+            row, split_type, start_date, end_date, row_index)
+        if not fact_date:
+            return None
+        metrics = WanxiangtaiService._dimension_metrics(row)
+        if metrics['ad_spend'] is None and metrics['attributed_payment_amount'] is None:
+            return None
+        return {
+            'date': fact_date,
+            'channel': WanxiangtaiService._extract_channel(row, 'crowd'),
+            'campaign_id': str(row.get('campaignId') or row.get('campaign_id') or ''),
+            'unit_id': str(row.get('adgroupId') or row.get('unitId') or row.get('unit_id') or ''),
+            'product_id': str(
+                row.get('promotionId') or row.get('itemId')
+                or row.get('productId') or row.get('product_id') or ''
+            ),
+            'crowd_id': crowd_id,
+            'crowd_name': str(
+                row.get('crowdName') or row.get('crowd_name')
+                or row.get('audienceName') or row.get('audience_name') or ''
+            ),
+            **metrics,
+        }
+
+    @staticmethod
+    def _row_to_area(row: dict, split_type: str, start_date: str,
+                     end_date: str, row_index: int) -> dict | None:
+        """将 area 报表行转换为 promotion_area_daily 行（省级）。"""
+        province = str(
+            row.get('province') or row.get('provinceName')
+            or row.get('areaName') or row.get('regionName')
+            or row.get('region') or ''
+        ).strip()
+        if not province or province in {'合计', '总计', '全部', '-'}:
+            return None
+        fact_date = WanxiangtaiService._extract_date(
+            row, split_type, start_date, end_date, row_index)
+        if not fact_date:
+            return None
+        metrics = WanxiangtaiService._dimension_metrics(row)
+        if metrics['ad_spend'] is None and metrics['attributed_payment_amount'] is None:
+            return None
+        return {
+            'date': fact_date,
+            'channel': WanxiangtaiService._extract_channel(row, 'area'),
+            'province': province,
+            **metrics,
         }
 
     @staticmethod

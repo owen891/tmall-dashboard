@@ -99,11 +99,13 @@ def ensure_browser():
 
 def create_target(browser_ws, url):
     """开一个登录页：优先落在 ego 的采集空间（tmall-collect），不动用户窗口。"""
-    try:
-        if ego_space.available():
-            return ego_space.page_for(url)['target_id']
-    except Exception as exc:  # noqa: BLE001
-        print(f'[ego_space 开页失败，退回 CDP] {exc}', flush=True)
+    # 只有用户主实例 9222 才允许调用 ego_space；隔离实例必须走自己的 CDP。
+    if int(CDP_PORT) == 9222:
+        try:
+            if ego_space.available():
+                return ego_space.page_for(url)['target_id']
+        except Exception as exc:  # noqa: BLE001
+            print(f'[ego_space 开页失败，退回 CDP] {exc}', flush=True)
     ws = websocket.create_connection(browser_ws, suppress_origin=True)
     ws.settimeout(10)
     msg_id = int(time.time() * 1000) % 1000000

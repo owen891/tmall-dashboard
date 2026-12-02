@@ -3,6 +3,10 @@ from flask import Blueprint, request
 from api.api_response import evidence_level_for, failure, limitations_for, success
 from services.category_mode_service import category_filters_from_request
 from services.promotion_matrix_service import promotion_matrix_service
+from services.promotion_dimension_service import (
+    PromotionDimensionValidationError,
+    promotion_dimension_service,
+)
 from services.promotion_service import PromotionValidationError, promotion_service
 
 
@@ -43,6 +47,109 @@ def promotion():
         limitations=limitations_for(availability, missing_inputs=missing_inputs, missing_ranges=missing_ranges) + result.get('limitations', []),
         freshness={'start': start_date, 'end': end_date},
         evidence=[{'source': 'promotion_daily_facts', 'row_count': len(result['rows'])}],
+    )
+
+
+@promotion_bp.route('/api/promotion/dimensions')
+def promotion_dimensions():
+    """万相台关键词/人群/地域/单元维度只读聚合。
+
+    这些维度分别来自 promotion_keyword_daily / promotion_crowd_daily /
+    promotion_area_daily，单元复用 promotion_daily_facts.grain='unit'。
+    不与 promotion_daily_facts 的主盘相加。
+    """
+    start_date = request.args.get('start')
+    end_date = request.args.get('end')
+    if not start_date or not end_date:
+        return failure('VALIDATION_ERROR', '必须提供 start 和 end', status=422)
+    dimension = request.args.get('dimension', 'keyword')
+    filters = {
+        key: request.args.get(key)
+        for key in ('channel', 'campaign_id', 'unit_id', 'product_id')
+        if request.args.get(key)
+    }
+    filters.update(category_filters_from_request())
+    try:
+        result = promotion_dimension_service.list(
+            dimension, start_date, end_date, filters,
+            page=request.args.get('page', 1),
+            page_size=request.args.get('page_size', 50),
+            sort=request.args.get('sort', 'ad_spend'),
+            order=request.args.get('order', 'desc'),
+            search=request.args.get('search', ''),
+            min_spend=request.args.get('min_spend'),
+            zero_only=request.args.get('zero_only') in ('1', 'true', 'True'),
+        )
+    except PromotionDimensionValidationError as error:
+        return failure('VALIDATION_ERROR', str(error), status=422)
+
+    availability = 'available' if result['rows'] else 'no-data'
+    missing_inputs = [f"promotion_{result['dimension']}_daily"] if not result['rows'] else []
+    limitations = limitations_for(availability, missing_inputs=missing_inputs)
+    if result['dimension'] == 'area' and filters.get('shop_label'):
+        limitations.append('地域报表没有商品归属，未按品类筛选')
+    return success(
+        result,
+        availability=availability,
+        capabilities={
+            'can_filter': True,
+            'can_sort': True,
+            'can_paginate': True,
+            'sort_columns': list(promotion_dimension_service.SORT_COLUMNS),
+        },
+        filters={
+            **filters, 'start': start_date, 'end': end_date,
+            'dimension': result['dimension'],
+            'page': result['page'], 'page_size': result['page_size'],
+            'sort': request.args.get('sort', 'ad_spend'),
+            'order': request.args.get('order', 'desc'),
+            'search': request.args.get('search', ''),
+            'min_spend': request.args.get('min_spend'),
+            'zero_only': request.args.get('zero_only') in ('1', 'true', 'True'),
+        },
+        missing_inputs=missing_inputs,
+        limitations=limitations,
+        freshness={'start': start_date, 'end': end_date},
+        evidence=[{
+            'source': f"promotion_{result['dimension']}_daily",
+            'row_count': result['total'],
+        }],
+    )
+
+
+@promotion_bp.route('/api/promotion/relations')
+def promotion_relations():
+    """商品×计划关系：计划商品映射 + 计划级事实。"""
+    start_date = request.args.get('start')
+    end_date = request.args.get('end')
+    if not start_date or not end_date:
+        return failure('VALIDATION_ERROR', '必须提供 start 和 end', status=422)
+    filters = {
+        key: request.args.get(key)
+        for key in ('channel', 'campaign_id', 'product_id', 'search')
+        if request.args.get(key)
+    }
+    filters.update(category_filters_from_request())
+    result = promotion_service.relations(start_date, end_date, filters)
+    availability = 'available' if result['rows'] else 'no-data'
+    missing_inputs = ['promotion_campaign_items'] if not result['rows'] else []
+    limitations = limitations_for(availability, missing_inputs=missing_inputs)
+    limitations.extend([
+        '关系基于 promotion_campaign_items 当前快照，历史关系只对快照窗口成立',
+        '只汇总计划级事实，单元级事实不重复相加；多商品计划的计划花费会在每个商品行重复显示，合计按计划去重',
+    ])
+    return success(
+        result,
+        availability=availability,
+        capabilities={'can_filter': True, 'can_search': True},
+        filters={**filters, 'start': start_date, 'end': end_date},
+        missing_inputs=missing_inputs,
+        limitations=limitations,
+        freshness={'start': start_date, 'end': end_date},
+        evidence=[
+            {'source': 'promotion_campaign_items', 'row_count': result['total']},
+            {'source': 'promotion_daily_facts(grain=campaign)', 'row_count': result['total']},
+        ],
     )
 
 

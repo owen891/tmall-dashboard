@@ -48,6 +48,23 @@ def _sycm_latest_date(conn, analysis_date=None):
     return row[0] if row else None
 
 
+def _sycm_overlap_shop_names(conn, stat_date):
+    """新链路：同时在两个及以上类目在榜的店铺，按支付买家总量降序。"""
+    try:
+        rows = conn.execute(f"""
+            SELECT shop_name
+              FROM {SYCM_ITEM}
+             WHERE stat_date = ?
+               AND shop_name IS NOT NULL AND shop_name <> ''
+          GROUP BY shop_name
+            HAVING COUNT(DISTINCT cate_name) >= 2
+          ORDER BY SUM(COALESCE(pay_buyer_count, 0)) DESC, shop_name
+        """, (stat_date,)).fetchall()
+        return [row[0] for row in rows]
+    except Exception:
+        return []
+
+
 def _sycm_summary(conn, stat_date):
     """按新链路聚合出旧 summary 结构（类目统计 + 总览指标）。"""
     rows = conn.execute(f"""
@@ -83,8 +100,7 @@ def _sycm_summary(conn, stat_date):
         f'SELECT COUNT(*) FROM {SYCM_ITEM} WHERE stat_date = ?', (stat_date,)).fetchone()[0]
     keyword_count = conn.execute(
         f'SELECT COUNT(*) FROM {SYCM_SEARCH} WHERE stat_date = ?', (stat_date,)).fetchone()[0]
-    shop_count = conn.execute(
-        f'SELECT COUNT(DISTINCT shop_id) FROM {SYCM_ITEM} WHERE stat_date = ?', (stat_date,)).fetchone()[0]
+    overlap_shop_count = len(_sycm_overlap_shop_names(conn, stat_date))
 
     return {
         'run_id': f'sycm:{stat_date}',
@@ -95,7 +111,7 @@ def _sycm_summary(conn, stat_date):
         'category_count': len(categories),
         'product_count': product_count,
         'keyword_count': keyword_count,
-        'overlap_shop_count': shop_count,
+        'overlap_shop_count': overlap_shop_count,
         'categories': categories,
     }
 
@@ -273,6 +289,9 @@ def keywords():
     try:
         stat_date = _sycm_latest_date(conn, requested)
         if stat_date:
+            # 新链路只有生意参谋搜索词，统一标注为“搜索词”；标题词暂无数据。
+            if keyword_type and keyword_type not in ('搜索词', '搜索人气'):
+                return success([])
             sql = (f'SELECT cate_name, keyword, search_heat, rank FROM {SYCM_SEARCH} '
                    f'WHERE stat_date = ?')
             params = [stat_date]
@@ -282,7 +301,7 @@ def keywords():
             sql += ' ORDER BY cate_name, rank LIMIT 2000'
             rows = conn.execute(sql, params).fetchall()
             return success([{
-                'category': r[0], 'keyword_type': '搜索人气', 'keyword': r[1],
+                'category': r[0], 'keyword_type': '搜索词', 'keyword': r[1],
                 'count': r[2], 'rank': r[3],
             } for r in rows])
     except Exception:
@@ -321,7 +340,19 @@ def keywords():
 @market_ranking_bp.route('/overlap-shops', methods=['GET'])
 def overlap_shops():
     """重叠店铺（同时在两个类目在榜的店铺）"""
-    run_id = get_latest_run_id(request.args.get('analysis_date'))
+    requested = request.args.get('analysis_date')
+
+    conn = get_connection()
+    try:
+        stat_date = _sycm_latest_date(conn, requested)
+        if stat_date:
+            return success(_sycm_overlap_shop_names(conn, stat_date))
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+    run_id = get_latest_run_id(requested)
     if not run_id:
         return failure('NO_DATA', '暂无市场分析数据')
 
@@ -339,7 +370,26 @@ def overlap_shops():
 @market_ranking_bp.route('/filters', methods=['GET'])
 def filters():
     """筛选选项"""
-    run_id = get_latest_run_id(request.args.get('analysis_date'))
+    requested = request.args.get('analysis_date')
+
+    conn = get_connection()
+    try:
+        stat_date = _sycm_latest_date(conn, requested)
+        if stat_date:
+            categories = [r[0] for r in conn.execute(
+                f'SELECT DISTINCT cate_name FROM {SYCM_ITEM} WHERE stat_date = ? ORDER BY cate_name',
+                (stat_date,)).fetchall()]
+            return success({
+                'categories': categories,
+                'list_types': ['支付买家数TOP'],
+                'keyword_types': ['搜索词'],
+            })
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+    run_id = get_latest_run_id(requested)
     if not run_id:
         return failure('NO_DATA', '暂无市场分析数据')
 

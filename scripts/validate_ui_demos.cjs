@@ -4,7 +4,7 @@ const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..', 'frontend', 'ui_demo');
 const pagesDir = path.join(root, 'pages');
-const required = ['overview', 'products', 'promotion', 'new-products', 'lifecycle', 'reviews', 'data-center', 'settings', 'creative-board'];
+const required = ['overview', 'products', 'new-product-analysis', 'promotion', 'new-products', 'lifecycle', 'reviews', 'data-center', 'settings', 'creative-board'];
 const errors = [];
 const read = (file) => {
   try { return fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n'); }

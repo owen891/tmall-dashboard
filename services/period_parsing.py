@@ -21,32 +21,31 @@ _MONTH_WEEK_KEY_RE = re.compile(r'^(\d{4})-(\d{2})-W(\d)$')
 
 
 def _month_bounded_weeks(year, month):
-    """计算某年某月的月内分周列表。
+    """计算某年某月的月内分周列表（对齐「经营目标」表口径）。
 
-    返回 [(week_num, start_date, end_date), ...]，周不跨月：
-    - 第 1 周：1 号到 8 号（用户 2026-11-11 指定口径）
-    - 中间周：8 天（上一周结束次日 +7）
-    - 最后一周：剩余天数（不足 8 天时截至月末）
+    返回 [(week_num, start_date, end_date), ...]，周不跨月，固定 4 段：
+    - 第 1 周：1 号到 8 号
+    - 第 2 周：9 号到 15 号
+    - 第 3 周：16 号到 22 号
+    - 第 4 周：23 号到月末（吸收月末余数：30 天月 8 天、31 天月 9 天）
+
+    2026-11-17 起统一为本口径。经营目标表 11 月四段是 11/1-8、11/9-15、
+    11/16-22、11/23-30（8/7/7/8 天）；旧口径（中间周每 8 天一段）的
+    W2=11/9-16 与目标表错开一天，周复盘净销售额、覆盖率、时间进度全部对不上。
+    【已作废】2026-11-11「中间周每 8 天一段」：周界与经营目标表不一致。
     """
-    first_day = date(year, month, 1)
-    last_day_num = calendar.monthrange(year, month)[1]
-    last_day = date(year, month, last_day_num)
-
+    last_day = date(year, month, calendar.monthrange(year, month)[1])
+    starts = (1, 9, 16, 23)
     weeks = []
-    # 第 1 周：1 号到 8 号（固定 8 天，不足 8 天的月末截断）
-    wk1_end = min(date(year, month, 8), last_day)
-    weeks.append((1, first_day, wk1_end))
-
-    # 中间周和最后一周：每 8 天一段
-    current = wk1_end + timedelta(days=1)
-    while current <= last_day:
-        week_start = current
-        week_end = current + timedelta(days=7)
-        if week_end > last_day:
-            week_end = last_day
-        weeks.append((len(weeks) + 1, week_start, week_end))
-        current = week_end + timedelta(days=1)
-
+    for week_num, day_num in enumerate(starts, start=1):
+        if day_num > last_day.day:
+            break
+        start = date(year, month, day_num)
+        if week_num < len(starts):
+            end = min(date(year, month, starts[week_num] - 1), last_day)
+        else:
+            end = last_day
+        weeks.append((week_num, start, end))
     return weeks
 
 
@@ -54,8 +53,9 @@ def _month_time_progress(end):
     """月内时间进度 = 周期结束日 / 当月天数（对齐用户「经营目标」表）。
 
     它只跟**结束日**有关，所以月复盘恒为 100%、在途周也照常给值（用户表同样如此）。
-    注意：2026-11-11 起月内分周口径改为 8 天一周（W1=1~8 日），用户 9 月表
-    （W1=9/1-6=20% 等）基于旧的「1 号到第一个周日」口径，进度值不再逐周对应，
+    注意：2026-11-17 起周界统一为 1-8、9-15、16-22、23-月末（对齐经营目标表）。
+    【已作废】2026-11-11「8 天一周」：周界与目标表差一天。用户 9 月表
+    （W1=9/1-6=20% 等）基于更早的「1 号到第一个周日」口径，进度值不再逐周对应，
     但公式本身（结束日/当月天数）不受分周口径影响，保持不变。
     """
     days_in_month = calendar.monthrange(end.year, end.month)[1]
@@ -88,22 +88,20 @@ def resolve_period(period_type, period_key, today=None):
                 prev_year, prev_month = (year - 1, 12) if month == 1 else (year, month - 1)
                 prev_weeks = _month_bounded_weeks(prev_year, prev_month)
                 _, prev_start, prev_end = prev_weeks[-1]
-            # 同比去年同期同月同周
-            yoy_weeks = _month_bounded_weeks(year - 1, month)
-            if week_num <= len(yoy_weeks):
-                _, yoy_start, yoy_end = yoy_weeks[week_num - 1]
-            else:
-                _, yoy_start, yoy_end = yoy_weeks[-1]
+            # 同比按星期对齐：364 天 = 52 个整周，本期与去年同期的星期构成一致。
+            # 旧口径「去年同期同月同周」按日期取段，2026-11-09~15（周一~周日）
+            # 会对上 2025-11-09~15（周日~周六），周末差一天，同比不可比。
+            # 【已作废】2026-11-17「去年同期同月同周」：日期对齐导致星期错位。
+            yoy_start = start - timedelta(days=364)
+            yoy_end = yoy_start + timedelta(days=(end - start).days)
         else:
             # 兼容 ISO 周：YYYY-WNN
             year, week = int(period_key[:4]), int(period_key[-2:])
             start = date.fromisocalendar(year, week, 1)
             end = start + timedelta(days=6)
             prev_start, prev_end = start - timedelta(days=7), end - timedelta(days=7)
-            try:
-                yoy_start = date.fromisocalendar(year - 1, week, 1)
-            except ValueError:  # 去年没有第 53 周
-                yoy_start = start - timedelta(days=364)
+            # 同比同样按 364 天（52 整周）对齐星期，不依赖去年是否存在第 53 周。
+            yoy_start = start - timedelta(days=364)
             yoy_end = yoy_start + timedelta(days=6)
     elif period_type == 'month':
         year, month = int(period_key[:4]), int(period_key[5:7])

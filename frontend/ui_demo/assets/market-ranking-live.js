@@ -76,6 +76,15 @@
   function $$(sel) { return Array.from(document.querySelectorAll(sel)); }
 
   const chartInstances = new Set();
+  const chartResizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => {
+    entries.forEach(entry => {
+      const node = entry.target;
+      if (!node.clientWidth) return;
+      chartInstances.forEach(chart => {
+        if (chart.getDom() === node) chart.resize();
+      });
+    });
+  });
   function syncChartTheme(chart) {
     if (!chart) return;
     const styles = getComputedStyle(document.documentElement);
@@ -95,7 +104,24 @@
     if (option.yAxis) themed.yAxis = axes(option.yAxis);
     chart.setOption(themed);
   }
-  function registerChart(chart) { if (chart) { chartInstances.add(chart); syncChartTheme(chart); } return chart; }
+  function registerChart(chart) {
+    if (chart) {
+      chartInstances.add(chart);
+      syncChartTheme(chart);
+      if (chartResizeObserver && chart.getDom() && !chart.__resizeObserved) {
+        chart.__resizeObserved = true;
+        chartResizeObserver.observe(chart.getDom());
+      }
+    }
+    return chart;
+  }
+  window.addEventListener('resize', () => {
+    chartInstances.forEach(chart => {
+      try {
+        if (chart.getDom() && chart.getDom().clientWidth) chart.resize();
+      } catch (error) { /* 图表已销毁 */ }
+    });
+  });
   new MutationObserver(() => chartInstances.forEach(syncChartTheme)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
   function fmtInt(v) {
@@ -150,7 +176,8 @@
 
   // ===== 渲染指标卡片 =====
   function renderMetrics(summary) {
-    $('[data-mr-period]').textContent = `${summary.period_start} ~ ${summary.period_end}`;
+    const range = window.TmallDateRange?.getState?.() || {};
+    $('[data-mr-period]').textContent = `${range.startDate || summary.period_start} ~ ${range.endDate || summary.period_end}`;
     const freshness = $('[data-mr-freshness]');
     if (freshness) {
       const selected = selectedDate();
@@ -860,7 +887,7 @@
       node.textContent = value == null ? '-' : `${row.list_type === '下降榜' ? '↓' : '↑'}${Math.abs(value)}`;
       return node;
     };
-    renderSharedTableBody(tbody, [
+    const columns = [
       { key: 'rank', label: '排名', numeric: true, render: rank },
       { key: 'category', label: '类目', render: value => badge(value, 'info') },
       { key: 'list_type', label: '榜单', render: value => badge(value, 'muted') },
@@ -869,12 +896,17 @@
       { key: 'rank_change', label: '变化', render: change },
       { key: 'buyers', label: '买家数', numeric: true, render: fmtInt },
       { key: 'visitors', label: '访客数', numeric: true, render: fmtInt },
-    ], products, '没有符合条件的数据');
+    ];
+    // 新链路暂无排名变化数据时隐藏整列，避免整列都是“-”。
+    if (!products.some(product => product.rank_change != null)) {
+      columns.splice(5, 1);
+    }
+    renderSharedTableBody(tbody, columns, products, '没有符合条件的数据');
   }
 
   // ===== 渲染关键词 =====
   function renderKeywords(keywords) {
-    const searchKw = keywords.filter(k => k.keyword_type === '搜索词').slice(0, 15);
+    const searchKw = keywords.filter(k => k.keyword_type === '搜索词' || k.keyword_type === '搜索人气').slice(0, 15);
     const titleKw = keywords.filter(k => k.keyword_type === '标题词').slice(0, 15);
 
     const renderBarList = (list, color) => {
@@ -891,6 +923,12 @@
 
     $('[data-mr-search-kw]').innerHTML = renderBarList(searchKw, '#4f46e5');
     $('[data-mr-title-kw]').innerHTML = renderBarList(titleKw, '#10b981');
+
+    // 新链路只有搜索词，没有标题词样本时收起标题词面板，避免整块空态。
+    const titlePanel = $('[data-mr-title-panel]');
+    const grid = $('[data-mr-keywords-grid]');
+    if (titlePanel) titlePanel.hidden = titleKw.length === 0;
+    if (grid) grid.classList.toggle('is-single', titleKw.length === 0);
   }
 
   // ===== 渲染重叠店铺 =====
@@ -1283,9 +1321,34 @@
     }, 500);
   }
 
+  let initSeq = 0;
+
+  function waitForDateRange() {
+    const hasRange = () => {
+      const range = window.TmallDateRange?.getState?.();
+      return !!(range && range.startDate);
+    };
+    if (hasRange()) return Promise.resolve();
+    return new Promise(resolve => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.removeEventListener('tmall:date-range-change', finish);
+        resolve();
+      };
+      window.addEventListener('tmall:date-range-change', finish);
+      setTimeout(finish, 800);
+    });
+  }
+
 async function init() {
+    const seq = ++initSeq;
     try {
+      await waitForDateRange();
+      if (seq !== initSeq) return;
       const [summary, filters] = await Promise.all([loadSummary(), loadFilters(), loadMarketTrend()]);
+      if (seq !== initSeq) return;
       renderMetrics(summary);
       renderCommandSummary(summary);
       renderCategoryComparison(summary.categories);
@@ -1298,12 +1361,14 @@ async function init() {
       const [products, keywords, overlapShops] = await Promise.all([
         loadProducts(), loadKeywords(), loadOverlapShops()
       ]);
+      if (seq !== initSeq) return;
       renderProducts(products);
       renderKeywords(keywords);
       renderOverlapShops(overlapShops);
 
       // 生意参谋证据跟随顶部统计日刷新，避免与主分析日期混用。
       await Promise.all([loadSycmCategories(), loadSycmItemRank(), loadSycmSearchRank()]);
+      if (seq !== initSeq) return;
       if (!initialized) {
         bindSycmFilters();
         bindMarketEntityFilters();
@@ -1312,9 +1377,12 @@ async function init() {
       }
 
       await loadMarketEntities();
+      if (seq !== initSeq) return;
       await loadMarketSnapshots();
+      if (seq !== initSeq) return;
       // 关键词洞察与竞店爆品变动（XMind 市场监控缺口补齐）。
       await Promise.all([loadKeywordInsights(), loadRivalItemMoves()]);
+      if (seq !== initSeq) return;
 
       initMarketTrendDrawer();
       window.lucide?.createIcons();

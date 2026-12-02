@@ -404,6 +404,12 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
 .modal-form__body label:has(> input[type="checkbox"]) input[type="checkbox"] { width: 18px; height: 18px; margin: 0; }
 .modal-form__footer { display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--border-default); background: var(--surface-base); }
 .modal-form__status { min-height: var(--line-height-meta); margin: 0; color: var(--danger-text); font-size: var(--font-size-meta); }
+
+.scan-helper-guide { display: grid; gap: var(--space-2); margin: 0; padding-left: 20px; color: var(--text-primary); font-size: var(--font-size-secondary); line-height: var(--line-height-body); }
+.scan-helper-guide li::marker { color: var(--brand); font-weight: 600; }
+.scan-helper-guide code { padding: 1px 4px; border-radius: var(--radius-sm); background: var(--surface-muted); font-size: var(--font-size-meta); }
+.scan-helper-meta { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.scan-helper-meta .panel__hint { margin: 0; }
 .data-capability-map { margin-bottom: 16px; }
 .data-capability-map .ui-metric-card { min-height: 82px; }
 .data-capability-map .metric-card__value { font-size: var(--font-size-kpi); }

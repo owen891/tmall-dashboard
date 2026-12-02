@@ -1,3 +1,5 @@
+import logging
+import threading
 from collections import OrderedDict
 
 from utils.cache import cache as _catalog_cache, read_mutation_generation
@@ -14,6 +16,58 @@ from services.metric_definitions import metric_metadata
 # 是兜底。过滤（domain/availability）在缓存副本上做，所有过滤组合共享同
 # 一次全量构建。
 CATALOG_CACHE_TTL_SECONDS = 300
+
+_log = logging.getLogger(__name__)
+
+# 构建一次要跑 35 张表的 COUNT/COUNT(DISTINCT)/MIN/MAX。并发未命中时 N 个
+# worker 会同时扫同一批大表，把磁盘和 GIL 一起打满（2026-11-15 生产日志：
+# 4 个 worker 同时构建，单请求 13~48s）。这里做两件事：
+#   1) single-flight —— 只让一个线程真正扫表，其余等它的结果；
+#   2) 写库导致 generation 变化时，先交付上一版目录（毫秒级），再后台刷新。
+_build_locks = {}
+_build_locks_guard = threading.Lock()
+_snapshots = {}
+_refreshing = set()
+
+
+def _build_lock_for(path):
+    with _build_locks_guard:
+        lock = _build_locks.get(path)
+        if lock is None:
+            lock = threading.Lock()
+            _build_locks[path] = lock
+        return lock
+
+
+def _store_snapshot(path, generation, domains):
+    if generation is None:
+        return
+    _catalog_cache.set(
+        f'data-capability-catalog:{path}:g{generation}',
+        domains,
+        CATALOG_CACHE_TTL_SECONDS,
+    )
+    with _build_locks_guard:
+        _snapshots[path] = (generation, domains)
+
+
+def _refresh_in_background(path, generation):
+    with _build_locks_guard:
+        if path in _refreshing:
+            return
+        _refreshing.add(path)
+
+    def run():
+        try:
+            domains = _build_full_catalog(path)
+            _store_snapshot(path, generation, domains)
+        except Exception:  # 后台刷新失败不能影响已经交付的旧目录
+            _log.warning('capability catalog refresh failed', exc_info=True)
+        finally:
+            with _build_locks_guard:
+                _refreshing.discard(path)
+
+    threading.Thread(target=run, name='capability-catalog-refresh', daemon=True).start()
 
 
 AVAILABILITIES = (
@@ -493,12 +547,28 @@ def build_catalog(db_path=None, *, domain=None, availability=None):
     cache_key = f'data-capability-catalog:{resolved_path}:g{generation}'
     domains = _catalog_cache.get(cache_key)
     if domains is None:
-        domains = _build_full_catalog(resolved_path)
-        # generation 读取失败时（迁移未跑、库暂不可用）不能写缓存：键里
-        # 没有 generation，写进去就放弃了跨进程失效能力（与 cached_api
-        # 的 CACHE-01 处理一致）。
-        if generation is not None:
-            _catalog_cache.set(cache_key, domains, CATALOG_CACHE_TTL_SECONDS)
+        with _build_locks_guard:
+            snapshot = _snapshots.get(resolved_path)
+        if snapshot is not None and snapshot[0] != generation:
+            # 库刚被写过（导入/采集）：旧目录仍然描述「有哪些数据」，先交付
+            # 它，后台重算；页面门控晚几百毫秒收敛，好过整站等 13s。
+            _refresh_in_background(resolved_path, generation)
+            domains = snapshot[1]
+        else:
+            with _build_lock_for(resolved_path):
+                domains = _catalog_cache.get(cache_key)
+                if domains is None:
+                    with _build_locks_guard:
+                        snapshot = _snapshots.get(resolved_path)
+                    if snapshot is not None and snapshot[0] != generation:
+                        _refresh_in_background(resolved_path, generation)
+                        domains = snapshot[1]
+                    else:
+                        domains = _build_full_catalog(resolved_path)
+                        # generation 读取失败时（迁移未跑、库暂不可用）不能写
+                        # 缓存：键里没有 generation，写进去就放弃了跨进程失效
+                        # 能力（与 cached_api 的 CACHE-01 处理一致）。
+                        _store_snapshot(resolved_path, generation, domains)
     if domain is not None:
         domains = [item for item in domains if item['key'] == domain]
     if availability is not None:

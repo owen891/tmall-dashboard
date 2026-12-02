@@ -1397,5 +1397,32 @@ class FrontendPrdContractTests(unittest.TestCase):
         self.assertIn('syncLifecycleUrl();', lifecycle)
 
 
+    def test_toolbox_has_three_tabs_and_helper_panel_is_not_a_dialog(self):
+        shell = self.read('frontend/ui_demo/assets/shell.js')
+        settings = self.read('frontend/ui_demo/pages/settings.html')
+        controls = self.read('frontend/ui_demo/assets/table-controls.js')
+        styles = self.read_global_styles()
+        # 三个 tab：下载助手 / 手动导表 / 文件夹扫描
+        self.assertIn('id="toolbox-tab-helper"', shell)
+        self.assertIn('id="toolbox-tab-import"', shell)
+        self.assertIn('id="toolbox-tab-scan"', shell)
+        self.assertIn('data-tool-panel="helper"', shell)
+        self.assertIn('toolbox-panel--helper', shell)
+        self.assertIn('.toolbox-panel--helper .ui-data-table', self.read('frontend/ui_demo/assets/shell.css'))
+        # 接入说明直接放在面板里，不再弹第二个 dialog
+        self.assertIn('scan-helper-guide', shell)
+        self.assertIn('await loadScanHelperInfo()', shell)
+        self.assertIn('scanHelperDiscovered', shell)
+        # 开窗重入保护 + 切到扫描 tab 时按需刷新
+        self.assertIn('toolboxOpening', shell)
+        self.assertIn('scanJobsLoadedAt', shell)
+        self.assertIn('.scan-helper-guide', styles)
+        self.assertNotIn('data-scan-helper-dialog', shell)
+        self.assertNotIn('data-scan-helper-dialog', settings)
+        # 首次接入（无扫描任务）默认落到下载助手，日常用户落到手动导表
+        self.assertIn("jobCount === 0 ? 'helper' : 'import'", shell)
+        # 弹窗内分页不再用 fixed 浮动
+        self.assertIn("if (table.closest('dialog')) {", controls)
+        self.assertIn("modalControls.classList.remove('is-table-sticky-footer');", controls)
 if __name__ == '__main__':
     unittest.main()

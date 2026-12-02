@@ -143,7 +143,7 @@ try {
     } else {
         Write-Log "浏览器被其它项目占用（$($lease.Code)），本次开机编排让行。" 'WARN'
         Write-Log '（对方跑完后 TmallDashboard-Catchup 会补采；也可手工重跑本脚本）' 'WARN'
-        Exit-WithLease 0
+        Exit-WithLease 75
     }
 } catch {
     Write-Log "浏览器租约不可用，按无租约继续: $($_.Exception.Message)" 'WARN'

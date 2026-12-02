@@ -5,11 +5,13 @@ from __future__ import annotations
 
 from datetime import date
 
-from db import get_db, get_shop_id
+from db import get_db, get_db_path, get_shop_id
 from services.category_mode_service import mode_to_label
 from services import category_analysis_service as category_service
 from services.period_parsing import resolve_period, _period_label
 from services.period_context import _daily_scope
+from services.period_context import _context_fingerprint
+from utils.cache import cache as _CACHE, read_mutation_generation
 
 # ---------------------------------------------------------------------------
 # 指标矩阵 / 类目拆解（新增）
@@ -289,8 +291,65 @@ def _build_matrix_row(conn, period_type, period_key, category_mode, shop_id=None
     }
 
 
+def _matrix_row_cached(conn, period_type, period_key, category_mode, shop_id,
+                       generation, fingerprint):
+    """单期矩阵行按「库路径 + generation + 指纹 + 期间/品类/店铺」缓存。
+
+    一次 8 期矩阵冷算约 15s，而相邻月份的 8 期里有 7 期是重叠的 —— 按单期
+    缓存后，翻到上一个月只需补算 1 期（约 2s），保温线程也可以逐月预热。
+    """
+    key = None
+    if generation is not None and fingerprint is not None:
+        key = 'period-matrix-row:v1:%s:%s:%s:%s:%s:%s:%s' % (
+            get_db_path(), generation, fingerprint, period_type, period_key,
+            category_mode, shop_id,
+        )
+        cached = _CACHE.get(key)
+        if cached is not None:
+            return cached
+    row = _build_matrix_row(conn, period_type, period_key, category_mode, shop_id=shop_id)
+    if key is not None:
+        try:
+            _CACHE.set(key, row, 600)
+        except Exception:
+            pass
+    return row
+
+
 def build_metrics_matrix(period_type, period_key, category_mode=None, limit=8, shop_id=None):
-    """返回最近 N 个周期的指标矩阵，用于周期复盘的「指标矩阵」表格。
+    """返回最近 N 个周期的指标矩阵（按库内容指纹缓存）。
+
+    8 期各算一次汇总，24.6GB 库上冷调用 12.6s；同一份库内容重复算没有意义，
+    而结果只随导入/复盘保存而变。缓存键含 mutation generation 与源表指纹，
+    与 period_context.build_context 用同一套失效口径。
+    """
+    from utils.cache import cache as _cache, read_mutation_generation
+    from services.period_context import _context_fingerprint
+
+    key = None
+    try:
+        key = 'period-matrix:v1:%s:%s:%s:%s:%s:%s:%s:%s' % (
+            get_db_path(), read_mutation_generation(), _context_fingerprint(),
+            period_type, period_key, category_mode, limit, shop_id or '',
+        )
+        cached = _cache.get(key)
+    except Exception:
+        cached, key = None, None
+    if cached is not None:
+        return cached
+    result = _build_metrics_matrix(
+        period_type, period_key, category_mode=category_mode, limit=limit, shop_id=shop_id,
+    )
+    if key is not None:
+        try:
+            _cache.set(key, result, 180)
+        except Exception:
+            pass
+    return result
+
+
+def _build_metrics_matrix(period_type, period_key, category_mode=None, limit=8, shop_id=None):
+    """返回最近 N 个周期的指标矩阵（未缓存的实现）。
 
     每期自动与上一周期环比，保证口径一致。shop_id 缺省取当前请求/应用 scope
     （get_shop_id()），保证复盘页只看到本店事实。
@@ -304,9 +363,17 @@ def build_metrics_matrix(period_type, period_key, category_mode=None, limit=8, s
     periods.reverse()  # 从旧到新，表格按时间正序展示
 
     rows = []
+    try:
+        generation = read_mutation_generation()
+        fingerprint = _context_fingerprint()
+    except Exception:
+        # 指纹取不到就退回逐期现算，不让缓存影响正确性。
+        generation = fingerprint = None
     with get_db() as conn:
         for p in periods:
-            rows.append(_build_matrix_row(conn, period_type, p['key'], category_mode, shop_id=scope))
+            rows.append(_matrix_row_cached(
+                conn, period_type, p['key'], category_mode, scope, generation, fingerprint,
+            ))
     return {
         'period_type': period_type,
         'period_key': period_key,

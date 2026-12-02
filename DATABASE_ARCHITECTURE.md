@@ -53,6 +53,16 @@
 - `promotion_daily_facts`、`sycm_flow_source_daily`、`sycm_market_*` 分别对应推广、流量、市场域，不应塞进商品经营事实表。
 - 原始 payload、观测、字段血缘用于证据和审计，不应直接作为页面展示事实。
 
+### 2.2 万相台维度事实（schema v12，2026-11-15）
+
+| 表 | 粒度 | 用途 | 写入入口 |
+|---|---|---|---|
+| `promotion_keyword_daily` | 关键词 × 日 | 词级花费/成交/点击/展现；保留 `bidword_id`、`bidword_name`、计划/单元/商品 | `/api/wanxiangtai/import`，`report_type=bidword` |
+| `promotion_crowd_daily` | 人群 × 日 | 人群级花费/成交/点击/展现；保留 `crowd_id`、`crowd_name` | `/api/wanxiangtai/import`，`report_type=crowd` |
+| `promotion_area_daily` | 省级 × 日 | 省级花费/成交/点击/展现；保留 `province` | `/api/wanxiangtai/import`，`report_type=area` |
+
+这三张表与 `promotion_daily_facts` 分开，不能跨粒度相加。`bidword` / `crowd` / `area` 不再写入 `promotion_daily_facts`，否则多个词、人群或省份会坍缩到同一 unit 主键。单元维度仍复用 `promotion_daily_facts.grain='unit'`。
+
 ## 3. 原始证据与血缘层
 
 | 表 | 角色 | 当前保留建议 | 说明 |

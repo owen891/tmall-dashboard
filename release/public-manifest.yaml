@@ -1,7 +1,7 @@
 {
   "manifest_version": 1,
   "edition": "public",
-  "description": "Public manual-import and local-analysis distribution; platform collectors are excluded.",
+  "description": "Public manual-import and local-analysis distribution; server-side platform collectors are excluded, with an optional separately loaded browser export helper under integrations/.",
   "include": [
     "*.py",
     "VERSION",
@@ -13,6 +13,7 @@
     "repos/*.py",
     "utils/*.py",
     "frontend/ui_demo/**",
+    "integrations/**",
     "desktop/package.json",
     "desktop/package-lock.json",
     "desktop/src/**",

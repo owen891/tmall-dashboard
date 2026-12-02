@@ -239,3 +239,11 @@ pelican-*.html
 # 私有安全/业务评审文档（保留本机，公开仓库不携带）
 /docs/PROJECT_REMEDIATION_REPORT_20261011.md
 /docs/BI_BENCHMARK_LEARNINGS_20261023.md
+
+# 2026-12-02 仓库整理：本机运行备份、迁移残留与私有运维脚本（禁止误提交）
+/backups/
+/revisions/
+/data-migrated-residual-*/
+/.pytest_cache/
+/scripts/run_bi_market_cap.ps1
+/scripts/sync_shop_labels_from_bi.py

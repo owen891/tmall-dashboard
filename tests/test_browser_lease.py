@@ -266,16 +266,19 @@ class ChainIntegrationTests(unittest.TestCase):
             self.assertIn(owner, text, f'{name} must identify itself as {owner}')
             self.assertIn('Exit-BrowserLease', text, f'{name} never releases the lease')
 
-    def test_lease_denial_is_not_reported_as_failure(self):
-        """Yielding to another project is a normal outcome, not an error."""
+    def test_lease_busy_is_never_reported_as_success(self):
+        """A busy browser means zero production and must not look successful."""
         for name in self.CHAINS:
             text = self._read(name)
-            self.assertRegex(text, r'让行|跳过', f'{name} must log the yield explicitly')
-            # The yield branch must exit 0 — a busy browser is not a failed run.
-            # `exit 0` right after the denial message, never a non-zero code.
+            self.assertRegex(text, r'让行|跳过|零产出|未启动采集', f'{name} must log the yield explicitly')
+            # `exit 0` on a lease busy path was the 2026-12-01 false-success root cause.
+            # The contract is testable without requiring every legacy chain to share
+            # the same message wording: a busy/yield branch must never end in exit 0.
+            busy_branch = text[text.find('Enter-BrowserLease'):]
             self.assertNotRegex(
-                text, r'被其它项目占用[^\n]*\n[^\n]*exit (?!0)',
-                f'{name} must not turn "someone else is using the browser" into a failure')
+                busy_branch,
+                r'(?:browser_lease_busy|LEASE_BUSY|租约被占用)[\s\S]{0,1200}?exit 0',
+                f'{name} must not turn a busy browser lease into success')
 
     def test_every_exit_path_goes_through_the_release_helper(self):
         """A leaked lease blocks every other project until the TTL expires."""

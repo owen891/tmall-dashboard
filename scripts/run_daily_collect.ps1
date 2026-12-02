@@ -88,10 +88,9 @@ function Release-CollectLock {
         Remove-Item -LiteralPath $CollectLockPath -Force -ErrorAction SilentlyContinue
     }
 }
+$yieldDate = if ($Start) { $Start } elseif ($End) { $End } else { (Get-Date).AddDays(-1).ToString('yyyy-MM-dd') }
 if (Test-CollectLockBusy) {
-    Write-Output "SKIP: 另一条采集链正在运行（锁：$CollectLockPath）。本次退出，避免双链并发。"
-    # 修复前这里直接 exit 0，结果文件都不写：计划任务看到 LastTaskResult=0，
-    # 与「全部来源采全」完全无法区分。现在留一份 outcome='skipped' 的凭据。
+    Write-Output "FAIL: 另一条采集链正在运行（锁：$CollectLockPath）。本次零产出退出，避免双链并发。"
     $skipResultPath = if ($ResultFile) { [IO.Path]::GetFullPath($ResultFile) } else { Join-Path $LOG_DIR "collect-$RunId.result.json" }
     try {
         . (Join-Path $PSScriptRoot 'collect_result.ps1')
@@ -104,7 +103,11 @@ if (Test-CollectLockBusy) {
     } catch {
         Write-Output "WARN: 无法写入 SKIP 结果文件: $($_.Exception.Message)"
     }
-    exit 0
+    try {
+        [ordered]@{ date=$yieldDate; reason='collect_lock_busy'; code='COLLECT_LOCK_BUSY'; collected=$false; result_file=$skipResultPath; recorded_at=(Get-Date).ToString('o') } |
+            ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $LOG_DIR ('collect-yield-{0}.json' -f $yieldDate)) -Encoding UTF8
+    } catch { Write-Output "WARN: 无法写入日期级零产出标记: $($_.Exception.Message)" }
+    exit 75
 }
 ('{"pid": ' + $PID + ', "started_at": "' + (Get-Date -Format o) + '"}') | Set-Content -LiteralPath $CollectLockPath -Encoding UTF8
 # ==================== 互斥锁已获取 ====================
@@ -129,23 +132,28 @@ if (-not $leaseToken) {
             Write-Output "浏览器租约: 已获得（tmall-dashboard:run）"
         } else {
             $holderText = if ($lease.Holder) { "$($lease.Holder.owner)/$($lease.Holder.purpose) pid=$($lease.Holder.pid)" } else { "$($lease.Code)" }
-            Write-Output "WARN: 浏览器租约被占用（$holderText），本次让行（未采集任何数据）"
+            Write-Output "FAIL: 浏览器租约被占用或不可用（$holderText），本次零产出退出"
             try {
-                $yieldPath = Join-Path $LOG_DIR ('collect-yield-{0}.json' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
                 [ordered]@{
-                    chain = 'run_daily_collect'; reason = 'browser_lease_busy'
+                    date = $yieldDate; chain = 'run_daily_collect'; reason = 'browser_lease_busy'
                     code = "$($lease.Code)"; owner = "$($lease.Owner)"
-                    holder = $holderText; waited_seconds = $leaseWait
-                    generated_at = (Get-Date).ToString('o')
-                } | ConvertTo-Json | Set-Content -LiteralPath $yieldPath -Encoding UTF8
+                    holder = $holderText; waited_seconds = $leaseWait; collected = $false
+                    recorded_at = (Get-Date).ToString('o')
+                } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $LOG_DIR ('collect-yield-{0}.json' -f $yieldDate)) -Encoding UTF8
             } catch {
-                Write-Output "WARN: 无法写入让行标记: $($_.Exception.Message)"
+                Write-Output "WARN: 无法写入日期级零产出标记: $($_.Exception.Message)"
             }
             Release-CollectLock
-            exit 0
+            exit 75
         }
     } catch {
-        Write-Output "WARN: 浏览器租约不可用，按无租约继续: $($_.Exception.Message)"
+        Write-Output "FAIL: 浏览器租约机制异常，禁止绕过互斥继续采集: $($_.Exception.Message)"
+        try {
+            [ordered]@{ date=$yieldDate; chain='run_daily_collect'; reason='browser_lease_unavailable'; code='LEASE_MECHANISM_ERROR'; collected=$false; error=$_.Exception.Message; recorded_at=(Get-Date).ToString('o') } |
+                ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $LOG_DIR ('collect-yield-{0}.json' -f $yieldDate)) -Encoding UTF8
+        } catch { }
+        Release-CollectLock
+        exit 75
     }
 }
 
@@ -320,6 +328,8 @@ foreach ($collector in $COLLECTORS) {
         $startedAt = Get-Date
         $stdoutPath = "$logFile.$($collector.Script).stdout.tmp"
         $stderrPath = "$logFile.$($collector.Script).stderr.tmp"
+        $stdout = ''
+        $stderr = ''
         $arguments = @('"' + $scriptPath + '"')
         $arguments += Get-CollectorDateArguments -Collector $collector -StartDate $Start -EndDate $End
         $process = Start-Process -FilePath $VENV_PYTHON `
@@ -405,11 +415,23 @@ foreach ($collector in $COLLECTORS) {
             }
         }
         $sourceSucceeded = ($exitCode -eq 0)
+        $sourceFailureReason = if ($sourceSucceeded) { '' } else { 'nonzero_exit' }
+        $sourceFailureDetail = ''
+        if ($collector.WideExport -and $sourceSucceeded) {
+            $wideValidation = Get-WideExportValidation -Stdout $stdout -TargetDate $wideExportDate
+            if (-not $wideValidation['valid']) {
+                $sourceSucceeded = $false
+                $sourceFailureReason = 'wide_export_incomplete'
+                $sourceFailureDetail = "$($wideValidation['reason']): $($wideValidation['detail'])"
+                $exitCode = 1
+                Write-Log "  ✗ $name 结果不完整: $sourceFailureDetail"
+            }
+        }
         if ($sourceSucceeded) {
             Write-Log "  ✓ $name 采集成功"
             $successCount++
         } else {
-            Write-Log "  ✗ $name 采集失败，退出码: $(if ($null -eq $exitCode) { 'null' } else { $exitCode })"
+            Write-Log "  ✗ $name 采集失败，退出码: $(if ($null -eq $exitCode) { 'null' } else { $exitCode }) reason=$sourceFailureReason"
             $failCount++
         }
 
@@ -434,7 +456,7 @@ foreach ($collector in $COLLECTORS) {
                     '--quiet'
                 )
                 if (-not $sourceSucceeded) {
-                    $recordArgs += @('--detail', "exit_code=$exitCode")
+                    $recordArgs += @('--detail', "exit_code=$exitCode reason=$sourceFailureReason")
                 }
                 & $VENV_PYTHON @recordArgs 2>&1 | ForEach-Object { Write-Log "  [run-record] $_" }
             } catch {
@@ -462,7 +484,8 @@ foreach ($collector in $COLLECTORS) {
             Add-CollectSourceResult -Result $runResult -Source $collectorKey `
                 -Outcome $(if ($sourceSucceeded) { 'succeeded' } else { 'failed' }) `
                 -ExitCode $exitCode `
-                -Reason $(if ($sourceSucceeded) { '' } else { 'nonzero_exit' }) `
+                -Reason $(if ($sourceSucceeded) { '' } else { $sourceFailureReason }) `
+                -Detail $(if ($sourceSucceeded) { '' } else { $sourceFailureDetail }) `
                 -StartedAt $startedAt -DurationSeconds ($finishedAt - $startedAt).TotalSeconds
         } catch {
             Write-Log "  ⚠ $name 结果记录失败（不影响采集结论）: $($_.Exception.Message)" 'WARN'
@@ -532,7 +555,8 @@ Release-CollectLock
 if ($ownLease -and $leaseToken) {
     try { Exit-BrowserLease -Python $VENV_PYTHON -ProjectRoot $ProjectRoot -Token $leaseToken | Out-Null } catch {}
 }
-# 退出码只承载「进程间传播」：0 仅代表 succeeded；1 代表有失败。
-# 修复前是 exit $failCount，>255 会回绕成 0，把大批失败变成「成功」。
-if ($runResult['outcome'] -eq 'succeeded' -or $runResult['outcome'] -eq 'skipped') { exit 0 }
+# 退出码只承载「进程间传播」：0 仅代表 succeeded；75 代表互斥让行/未执行；1 代表有失败。
+# skipped 绝不能当成功，否则父链会把零产出写成完整采集。
+if ($runResult['outcome'] -eq 'succeeded') { exit 0 }
+if ($runResult['outcome'] -eq 'skipped') { exit 75 }
 exit 1

@@ -608,6 +608,51 @@ class PromotionService:
             'products': products,
         }
 
+    def relations(self, start_date, end_date, filters=None):
+        """商品×计划关系视图：计划级事实 + 计划商品映射。"""
+        rows = PromotionRepo.relation_pairs(start_date, end_date, filters or {})
+        normalized = []
+        for row in rows:
+            spend = float(row.get('ad_spend') or 0)
+            deal = float(row.get('attributed_payment_amount') or 0)
+            clicks = int(row.get('clicks') or 0)
+            impressions = int(row.get('impressions') or 0)
+            buyers = int(row.get('payment_buyers') or 0)
+            row = dict(row)
+            row.update({
+                'ad_spend': round(spend, 6),
+                'attributed_payment_amount': round(deal, 6),
+                'roi': round(deal / spend, 6) if spend else None,
+                'ctr': round(clicks / impressions * 100, 6) if impressions else None,
+                'cpc': round(spend / clicks, 6) if clicks else None,
+                'cvr': round(buyers / clicks * 100, 6) if clicks else None,
+                'plan_type': self.plan_type_of(row.get('campaign_name')),
+            })
+            normalized.append(row)
+        # 多商品计划会在每个商品行重复显示整笔计划花费；合计必须按计划去重，
+        # 否则 summary 会把同一计划的花费重复相加。
+        unique_campaigns = {}
+        for row in normalized:
+            unique_campaigns.setdefault(row.get('campaign_id'), row)
+        summary_rows = list(unique_campaigns.values())
+        spend = sum(float(row.get('ad_spend') or 0) for row in summary_rows)
+        deal = sum(float(row.get('attributed_payment_amount') or 0) for row in summary_rows)
+        clicks = sum(int(row.get('clicks') or 0) for row in summary_rows)
+        impressions = sum(int(row.get('impressions') or 0) for row in summary_rows)
+        return {
+            'rows': normalized,
+            'total': len(normalized),
+            'summary': {
+                'ad_spend': round(spend, 6),
+                'attributed_payment_amount': round(deal, 6),
+                'roi': round(deal / spend, 6) if spend else None,
+                'clicks': clicks,
+                'impressions': impressions,
+                'ctr': round(clicks / impressions * 100, 6) if impressions else None,
+            },
+            'date_range': {'start': start_date, 'end': end_date},
+        }
+
     def creative_board(self, shop_label=None, product_id=None, include_system=False):
         """素材点击率看板：全历史累计,按单品分组返回创意及其指标。"""
         rows = PromotionRepo.creative_board(shop_label, product_id, include_system)

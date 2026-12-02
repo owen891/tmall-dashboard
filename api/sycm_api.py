@@ -409,6 +409,16 @@ def rival_item_entities():
 
 # ==================== 市场排行（生意参谋新数据） ====================
 
+def _clamp_latest_market_date(value, table):
+    """请求日期晚于最新采集日时回退到最新采集日，避免空表。"""
+    latest = get_latest_date(table)
+    if not value:
+        return latest
+    if latest and str(value) > str(latest):
+        return latest
+    return value
+
+
 def _market_rank_response(*, categories_only=False):
     """Use the app-bound authorized shop; client source options never select an owner."""
     from db import get_shop_id
@@ -416,7 +426,8 @@ def _market_rank_response(*, categories_only=False):
     try:
         limit = 300 if categories_only else int(request.args.get('limit',50))
         payload = _repo_market_item_rank_result(
-            request.args.get('date') or None, request.args.get('cate_id',''),request.args.get('cate_name',''),limit,
+            _clamp_latest_market_date(request.args.get('date') or None, 'sycm_market_item_rank'),
+            request.args.get('cate_id',''),request.args.get('cate_name',''),limit,
             shop_id=str(get_shop_id()),source=request.args.get('source','auto'),rank_type=request.args.get('rank_type','交易总量'))
     except _NativeMarketReadError as error:
         if str(error)=='native_reader_not_installed':
@@ -448,7 +459,7 @@ def market_item_rank():
 @sycm_bp.route('/market/search-rank', methods=['GET'])
 def market_search_rank():
     """搜索排行榜"""
-    stat_date = request.args.get('date') or get_latest_date('sycm_market_search_rank')
+    stat_date = _clamp_latest_market_date(request.args.get('date'), 'sycm_market_search_rank')
     cate_id = request.args.get('cate_id', '')
     cate_name = request.args.get('cate_name', '')
     limit = int(request.args.get('limit', 50))
@@ -466,6 +477,7 @@ def market_keyword_insights():
     from services.market_monitor_service import keyword_insights, blue_ocean_words
     end_date = (request.args.get('end') or request.args.get('end_date')
                 or get_latest_date('sycm_market_search_rank'))
+    end_date = _clamp_latest_market_date(end_date, 'sycm_market_search_rank')
     start_date = request.args.get('start') or request.args.get('start_date')
     start_date = start_date or (date_type.fromisoformat(str(end_date)) - timedelta(days=29)).isoformat()
     rows = _repo_market_keyword_heat_rows(str(start_date), str(end_date))
@@ -495,6 +507,7 @@ def market_rival_item_moves():
     from services.market_monitor_service import rival_item_moves
     end_date = (request.args.get('end') or request.args.get('end_date')
                 or get_latest_date('sycm_market_item_rank'))
+    end_date = _clamp_latest_market_date(end_date, 'sycm_market_item_rank')
     start_date = request.args.get('start') or request.args.get('start_date')
     start_date = start_date or (date_type.fromisoformat(str(end_date)) - timedelta(days=13)).isoformat()
     rows = _repo_market_item_rank_window_rows(str(start_date), str(end_date))

@@ -1,24 +1,10 @@
 ﻿# ============================================================
 # 采集浏览器跨项目互斥：给 PowerShell 侧用的薄封装
 #
-# 背景（2026-10-28）：
-#   这台机器只有一个采集浏览器 profile（E:/CloakBrowser-Free-146/UserData，
-#   CDP 9223），却被好几个项目同时使用——tmall-dashboard 的采集链、
-#   主图视频上传的挂载脚本、tmallshangjia 的上架流程、BI采集的刷新工具。
-#   两个项目同时驱动同一个浏览器会互相抢标签页、互相顶掉登录态。
-#   仓库内的 logs/collect.lock 只在本仓库可见，跨项目等于没有。
-#
-#   collectors/browser_lease.py 提供机器级文件租约（PID 死了自动回收），
-#   本文件只是把它包成 PowerShell 好用的两个函数，并且统一打日志。
-#
-# 用法（dot-source 之后）：
-#   . (Join-Path $PSScriptRoot 'browser_lease.ps1')
-#   $lease = Enter-BrowserLease -Python $python -Owner 'tmall-dashboard:daily' `
-#                                -Purpose 'collect' -TtlSeconds 7200 -WaitSeconds 300
-#   if (-not $lease.Ok) { ...跳过本次... }
-#   try { ...驱动浏览器... } finally { Exit-BrowserLease -Python $python -Token $lease.Token }
-#
-# 它只管「浏览器占用」，不管数据；拿不到租约不是错误，是正常排队结果。
+# 这台机器只有一个采集浏览器 profile，却由 tmall-dashboard、巡店、上架等
+# 多个项目共用。collectors/browser_lease.py 提供机器级租约，本文件把它包成
+# PowerShell 函数。状态查询的 JSON 契约是 {"busy": bool, ...}，没有 ok 字段；
+# acquire/release/renew 才以 ok 表示操作结果。
 # ============================================================
 
 function Get-BrowserLeaseScript {
@@ -34,35 +20,53 @@ function Invoke-BrowserLeaseCli {
     )
     $script = Get-BrowserLeaseScript -ProjectRoot $ProjectRoot
     $raw = & $Python $script @Arguments --json 2>&1
+    $cliExit = $LASTEXITCODE
     $text = ($raw -join "`n").Trim()
     if (-not $text) {
-        return [pscustomobject]@{ Ok = $false; Code = 'LEASE_CLI_EMPTY'; Raw = '' }
+        return [pscustomobject]@{ Ok = $false; Busy = $null; Code = 'LEASE_CLI_EMPTY'; ExitCode = $cliExit; Raw = '' }
     }
     try {
         $obj = $text | ConvertFrom-Json -ErrorAction Stop
     } catch {
-        return [pscustomobject]@{ Ok = $false; Code = 'LEASE_CLI_UNPARSABLE'; Raw = $text }
+        return [pscustomobject]@{ Ok = $false; Busy = $null; Code = 'LEASE_CLI_UNPARSABLE'; ExitCode = $cliExit; Raw = $text }
     }
+
+    $action = if ($Arguments.Count -gt 0) { [string]$Arguments[0] } else { '' }
+    $hasBusy = $obj.PSObject.Properties.Name -contains 'busy'
+    $busy = if ($hasBusy) { [bool]$obj.busy } else { $null }
+    $ok = $false
+    $code = ''
+    if ($action -eq 'status') {
+        if (-not $hasBusy) {
+            $code = 'LEASE_STATUS_INVALID'
+        } elseif ($busy) {
+            $ok = $false
+            $code = 'LEASE_BUSY'
+        } else {
+            $ok = $true
+            $code = 'LEASE_FREE'
+        }
+    } else {
+        $ok = [bool]$obj.ok
+        $code = [string]$obj.code
+        if (-not $code -and $cliExit -eq 0 -and $ok) { $code = 'OK' }
+    }
+
     $holder = $null
     if ($obj.PSObject.Properties.Name -contains 'holder' -and $obj.holder) { $holder = $obj.holder }
     return [pscustomobject]@{
-        Ok      = [bool]$obj.ok
-        Code    = [string]$obj.code
-        Token   = [string]$obj.token
-        Owner   = [string]$obj.owner
-        Holder  = $holder
-        Raw     = $text
+        Ok       = $ok
+        Busy     = $busy
+        Code     = $code
+        Token    = [string]$obj.token
+        Owner    = [string]$obj.owner
+        Holder   = $holder
+        ExitCode = $cliExit
+        Raw      = $text
     }
 }
 
 function Enter-BrowserLease {
-    <#
-      .SYNOPSIS
-      抢占采集浏览器租约。拿不到返回 Ok=$false（不是异常），调用方自行决定跳过还是继续。
-      .DESCRIPTION
-      -HolderPid 默认取当前 PowerShell 进程：CLI 是短命的 python 子进程，
-      记它自己的 pid 会让租约「一拿到就已死」，别人立刻就能抢走。
-    #>
     param(
         [Parameter(Mandatory = $true)][string]$Python,
         [Parameter(Mandatory = $true)][string]$ProjectRoot,
@@ -83,7 +87,7 @@ function Enter-BrowserLease {
             & $Log ("浏览器租约: 已获得（$Owner，${TtlSeconds}s）")
         } else {
             $busy = if ($result.Holder) { "$($result.Holder.owner)/$($result.Holder.purpose) pid=$($result.Holder.pid) 剩余$($result.Holder.seconds_left)s" } else { $result.Code }
-            & $Log ("浏览器租约: 被占用（$busy），本次让行") 'WARN'
+            & $Log ("浏览器租约: 被占用或不可用（$busy），本次不得继续驱动共享浏览器") 'WARN'
         }
     }
     return $result

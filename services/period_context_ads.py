@@ -1079,7 +1079,7 @@ def _promotion_dimension(conn, period, compare, category_label=None):
 def _product_trend(conn, product_id, weeks=8, category_label=None, grain='week', shop_id=None):
     """单商品近 N 个完整周期（周复盘=月内分周，月复盘=自然月）的趋势序列。
 
-    grain='week'：月内分周口径（W1 从 1 号到 8 号，之后每 8 天一段），聚合 daily_data；
+    grain='week'：月内分周口径（1-8、9-15、16-22、23-月末，对齐经营目标表），聚合 daily_data；
     grain='month'：自然月口径，直接读 BI 月度快照 monthly_data（与生命周期分析
     同源）——日导入可能只有最近几个月，商品的完整历史在快照里。
     只统计已结束的周期，进行中的周/月不纳入；比率列与货品榜口径一致。

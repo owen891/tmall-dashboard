@@ -349,8 +349,8 @@ def _promotion_paid_cpc(conn, start, end, category_label=None):
 def _breakdown_block(conn, period, category_label=None, baselines=None):
     """返回周期内更细粒度的指标行。
 
-    月复盘拆成月内周（与 _month_bounded_weeks 同口径：W1 从 1 号到 8 号，
-    之后每 8 天一段），
+    月复盘拆成月内周（与 _month_bounded_weeks 同口径：1-8、9-15、16-22、23-月末，
+    对齐经营目标表），
     周复盘拆成逐日，日复盘只有一行。每行独立聚合并推导比率，
     缺天不补 0 行，只返回有数据的天/周。
 

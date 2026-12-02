@@ -151,7 +151,7 @@ try {
     } else {
         Write-Log "采集浏览器被其它项目占用（$($lease.Code)），本次让行，不补采。" 'WARN'
         Write-Log '=== 补采兜底结束（浏览器租约被占用） ==='
-        exit 0
+        exit 75
     }
 } catch {
     Write-Log "浏览器租约不可用，按无租约继续: $($_.Exception.Message)" 'WARN'
@@ -165,6 +165,46 @@ function Exit-WithLease {
         $env:TMALL_BROWSER_LEASE_TOKEN = ''
     }
     exit $Code
+}
+
+# 子进程必须有硬超时，不能靠 Tee-Object 管道等待。
+# 返回 124 表示超时，并已结束整个子进程树；其余情况返回子进程真实退出码。
+function Invoke-LoggedProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string[]]$ArgumentList,
+        [Parameter(Mandatory = $true)][string]$LogPath,
+        [Parameter(Mandatory = $true)][int]$TimeoutSeconds,
+        [Parameter(Mandatory = $true)][string]$Label
+    )
+    $stdoutPath = "$LogPath.stdout.log"
+    $stderrPath = "$LogPath.stderr.log"
+    foreach ($path in @($stdoutPath, $stderrPath, $LogPath)) {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    }
+
+    $proc = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -NoNewWindow -PassThru `
+        -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+    $timedOut = -not $proc.WaitForExit([Math]::Max(1, $TimeoutSeconds) * 1000)
+    if ($timedOut) {
+        Write-Log "$Label 超时（${TimeoutSeconds}s），正在结束子进程树 PID=$($proc.Id)" 'ERROR'
+        try { & taskkill.exe /PID $proc.Id /T /F 2>&1 | Out-Null } catch {
+            try { $proc.Kill($true) } catch {}
+        }
+        try { $proc.WaitForExit(30000) | Out-Null } catch {}
+    }
+
+    foreach ($path in @($stdoutPath, $stderrPath)) {
+        if (Test-Path -LiteralPath $path) {
+            Get-Content -LiteralPath $path -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object {
+                $line = [string]$_ + ''
+                Add-Content -LiteralPath $LogPath -Value $line -Encoding UTF8
+                Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8
+            }
+        }
+    }
+    if ($timedOut) { return 124 }
+    return [int]$proc.ExitCode
 }
 
 # ---------- 2. 目标日期 ----------
@@ -233,31 +273,71 @@ if ($missing.Count -gt 0) {
     $sourcesLiteral = "@('" + ($missing -join "','") + "')"
     Write-Log "执行补采: .\scripts\run_daily_collect.ps1 -Sources $sourcesLiteral -Start $Date"
     $collectLog = Join-Path $LogDir ("catchup-sources-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    $collectTimeoutSeconds = if ($env:TMALL_CATCHUP_COLLECT_TIMEOUT_SECONDS) {
+        [int]$env:TMALL_CATCHUP_COLLECT_TIMEOUT_SECONDS
+    } else { 7200 }
+    if ($collectTimeoutSeconds -le 0) { $collectTimeoutSeconds = 7200 }
     # 必须把 -Start 透传下去：修复前只传 -Sources，子进程于是采「它自己算的昨天」，
     # 补 10-21 时实际采的是 10-22，缺口永远补不上而退出码还是 0。
-    & (Join-Path $PSScriptRoot 'run_daily_collect.ps1') -Sources $missing -Start $Date -End $Date 2>&1 |
-        Tee-Object -FilePath $collectLog -Append |
-        ForEach-Object { Add-Content -LiteralPath $LogFile -Value $_ -Encoding UTF8 }
-    $collectExit = $LASTEXITCODE
+    # [string[]] 参数必须逐项传；用逗号拼成一个参数时，子进程会把
+    # "daily_data,sycm_..." 误当成单一来源。这里显式展开每个 missing source。
+    $collectArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+        (Join-Path $PSScriptRoot 'run_daily_collect.ps1'), '-Sources') +
+        @($missing) + @('-Start', $Date, '-End', $Date)
+    $collectExit = Invoke-LoggedProcess -FilePath (Get-Command pwsh -ErrorAction Stop).Source `
+        -ArgumentList $collectArgs `
+        -LogPath $collectLog -TimeoutSeconds $collectTimeoutSeconds -Label '补采'
     Write-Log "补采退出码: $collectExit（明细见 $collectLog）" $(if ($collectExit -eq 0) { 'INFO' } else { 'ERROR' })
 }
 
-# ---------- 5. 汇总 ----------
+# ---------- 5. 采集后重新查缺口 ----------
+# 初始缺口只用于预检和决定补采哪些源，采集完成后必须重新查一次。
+# 修复前这里继续使用采集前的 $gap/$dailyRows：BI 初始为空时 aggregate_needed=false，
+# 补完 BI 后也不会汇总，最终复核却报 store_daily_facts 仍缺口并以失败退出。
+$postGapJson = & $python $gapScript --date $Date --json 2>&1
+$postGapText = ($postGapJson -join "`n").Trim()
+Write-Log ("采集后缺口复核: " + $postGapText)
+
+$postGap = $null
+try {
+    $postGap = $postGapText | ConvertFrom-Json
+} catch {
+    Write-Log "采集后缺口复核不是合法 JSON，终止: $($_.Exception.Message)" 'ERROR'
+    Exit-WithLease 1
+}
+if (-not $postGap.ok) {
+    Write-Log "采集后缺口复核失败: $($postGap.error)" 'ERROR'
+    Exit-WithLease 1
+}
+
+$postMissing = @($postGap.missing_sources)
+$postDailyRows = 0
+if ($postGap.tables.daily_data) { $postDailyRows = [int]$postGap.tables.daily_data.rows }
+$postAggregateNeeded = [bool]$postGap.aggregate_needed
+
+Write-Log ("采集后缺失来源: " + $(if ($postMissing.Count -gt 0) { $postMissing -join ', ' } else { '无' }))
+Write-Log ("采集后需重跑汇总: " + $(if ($postAggregateNeeded) { '是' } else { '否' }))
+
+# ---------- 5.5 汇总 ----------
 # 汇总失败必须向上传播：修复前这里只把退出码写进日志，脚本最终仍按 $collectExit
 # 决定退出，于是「补采成功但汇总失败」在计划任务里表现为 0x0 成功。
 $aggExit = 0
-if ($gap.aggregate_needed) {
-    if ($dailyRows -le 0) {
+if ($postAggregateNeeded) {
+    if ($postDailyRows -le 0) {
         Write-Log "daily_data 在 $Date 无数据（BI 未采），跳过汇总：聚合以 daily_data 为输入，无数据无意义。" 'WARN'
     } else {
         Write-Log "执行汇总: .\scripts\aggregate_store_daily_task.ps1 -Dates $Date"
         $aggLog = Join-Path $LogDir ("catchup-aggregate-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        $aggregateTimeoutSeconds = if ($env:TMALL_CATCHUP_AGGREGATE_TIMEOUT_SECONDS) {
+            [int]$env:TMALL_CATCHUP_AGGREGATE_TIMEOUT_SECONDS
+        } else { 1800 }
+        if ($aggregateTimeoutSeconds -le 0) { $aggregateTimeoutSeconds = 1800 }
         # 同样按目标日期聚合：修复前不带日期，聚合回看「今天往前 14 天」，
         # 与本次补的历史日期未必相交，补完也不会有 store_daily_facts。
-        & (Join-Path $PSScriptRoot 'aggregate_store_daily_task.ps1') -Dates $Date 2>&1 |
-            Tee-Object -FilePath $aggLog -Append |
-            ForEach-Object { Add-Content -LiteralPath $LogFile -Value $_ -Encoding UTF8 }
-        $aggExit = $LASTEXITCODE
+        $aggExit = Invoke-LoggedProcess -FilePath (Get-Command pwsh -ErrorAction Stop).Source `
+            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+                (Join-Path $PSScriptRoot 'aggregate_store_daily_task.ps1'), '-Dates', $Date) `
+            -LogPath $aggLog -TimeoutSeconds $aggregateTimeoutSeconds -Label '汇总'
         Write-Log "汇总退出码: $aggExit（明细见 $aggLog）" $(if ($aggExit -eq 0) { 'INFO' } else { 'ERROR' })
     }
 }
@@ -272,25 +352,35 @@ Write-Log ("复核: " + $afterText)
 
 $remaining = @()
 $afterAggregateNeeded = $false
+$afterGapValid = $false
 try {
     $afterGap = $afterText | ConvertFrom-Json
     if ($afterGap.ok) {
+        $afterGapValid = $true
         $remaining = @($afterGap.missing_sources)
         $afterAggregateNeeded = [bool]$afterGap.aggregate_needed
     } else {
-        Write-Log "复核结果 ok=false: $($afterGap.error)" 'WARN'
+        Write-Log "复核结果 ok=false: $($afterGap.error)" 'ERROR'
     }
 } catch {
-    Write-Log "复核结果无法解析: $($_.Exception.Message)" 'WARN'
+    Write-Log "复核结果无法解析: $($_.Exception.Message)" 'ERROR'
 }
 
+$allPassed = ($collectExit -eq 0 -and $aggExit -eq 0 -and $afterGapValid -and
+             $remaining.Count -eq 0 -and -not $afterAggregateNeeded)
 if ($remaining.Count -gt 0) {
     Write-Log ("复核仍有缺口: " + ($remaining -join ', ')) 'ERROR'
-} else {
-    Write-Log '复核通过：目标日期各分区均已通过验收。'
 }
 if ($afterAggregateNeeded) {
     Write-Log "复核仍显示需重跑汇总（$Date 的 store_daily_facts 仍未通过验收）" 'ERROR'
+}
+if (-not $afterGapValid) {
+    Write-Log '复核没有获得可信判定，不能按成功退出。' 'ERROR'
+}
+if ($allPassed) {
+    Write-Log '复核通过：采集、汇总与目标日期各分区验收均通过。'
+} else {
+    Write-Log '复核未通过：本轮不得标记采集成功。' 'ERROR'
 }
 
 Write-Log '=== 补采兜底结束 ==='
@@ -298,5 +388,5 @@ Write-Log '=== 补采兜底结束 ==='
 # 这里先传播采集失败，再传播汇总失败，最后按复核结果兜底 —— 三者任一没做成都不能报成功。
 if ($collectExit -ne 0) { Exit-WithLease $collectExit }
 if ($aggExit -ne 0) { Exit-WithLease $aggExit }
-if ($remaining.Count -gt 0 -or $afterAggregateNeeded) { Exit-WithLease 1 }
+if (-not $allPassed) { Exit-WithLease 1 }
 Exit-WithLease 0

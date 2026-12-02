@@ -477,6 +477,66 @@ class SourceResolutionTests(unittest.TestCase):
         )
         self.assertLess(abs(identity_gap), abs(fact['net_sales']) * 0.005)
 
+    def test_complete_api_snapshot_beats_later_excel_and_excel_fills_unique_fields(self):
+        """完整 API 是当前 BI 口径；Excel 只补充 API 未提供的独有字段。"""
+        from db import get_connection
+        from services.source_resolution_service import record_daily_observation
+
+        connection = get_connection(self.db_path)
+        try:
+            record_daily_observation(
+                connection,
+                {'product_id': 'p-complete-api', 'date': '2026-11-28',
+                 'net_sales': 1000.0, 'ad_spend': 75.0,
+                 'operating_profit': 240.0,
+                 'product_cost': 500.0, 'sales_cost': 100.0,
+                 'custom_cost': 100.0, 'logistics_cost': 50.0, 'other_cost': 10.0},
+                source_type=SNAPSHOT_TYPE,
+                source_filename='bi_api_full_2026-11-28.json',
+                source_batch_id='bi_api_full_2026-11-28.json',
+                source_system='business_advisor', shop_id='default',
+            )
+            # Excel 后写入，且金融字段故意不同；完整 API 仍应胜出。
+            record_daily_observation(
+                connection,
+                {'product_id': 'p-complete-api', 'date': '2026-11-28',
+                 'net_sales': 1001.0, 'ad_spend': 4.0,
+                 'operating_profit': 280.0,
+                 'product_cost': 510.0, 'sales_cost': 90.0,
+                 'custom_cost': 80.0, 'logistics_cost': 40.0, 'other_cost': 1.0,
+                 'platform_fee': 12.34, 'wujie_spend': 56.78},
+                source_type=SNAPSHOT_TYPE,
+                source_filename='商品总览_天猫_Primeet派米旗舰店_2026-11-28.xlsx',
+                source_batch_id='excel-2026-11-28',
+                source_system='business_advisor', shop_id='default',
+            )
+            fact = connection.execute(
+                '''SELECT net_sales, ad_spend, operating_profit, product_cost,
+                          sales_cost, custom_cost, logistics_cost, other_cost,
+                          platform_fee, wujie_spend
+                   FROM daily_data WHERE product_id = 'p-complete-api' '''
+            ).fetchone()
+            lineage = {
+                row['field_key']: row['source_batch_id']
+                for row in connection.execute(
+                    '''SELECT field_key, source_batch_id FROM fact_field_lineage
+                       WHERE product_id = 'p-complete-api' '''
+                ).fetchall()
+            }
+        finally:
+            connection.close()
+
+        self.assertEqual(fact['net_sales'], 1000.0)
+        self.assertEqual(fact['ad_spend'], 75.0)
+        self.assertEqual(fact['operating_profit'], 240.0)
+        self.assertEqual(fact['product_cost'], 500.0)
+        self.assertEqual(fact['sales_cost'], 100.0)
+        self.assertEqual(fact['platform_fee'], 12.34)
+        self.assertEqual(fact['wujie_spend'], 56.78)
+        self.assertEqual(lineage['operating_profit'], 'bi_api_full_2026-11-28.json')
+        self.assertEqual(lineage['platform_fee'], 'excel-2026-11-28')
+        self.assertEqual(lineage['wujie_spend'], 'excel-2026-11-28')
+
     def test_api_snapshot_still_used_when_no_excel_snapshot_exists(self):
         """无 Excel 快照时 API 观测必须照常生效（修复不得让字段落空）。"""
         from db import get_connection

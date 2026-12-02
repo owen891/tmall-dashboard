@@ -22,18 +22,32 @@ class LifecycleRepo:
             rows = connection.execute('SELECT product_id, title, list_date FROM products' + scope + ' ORDER BY product_id', params).fetchall()
         return [dict(row) for row in rows]
 
+    # 超过这个商品数时，带 IN 作用域的查询反而比整表扫描更慢：
+    # 2026-11-15 实测同一份库，daily_data 全量扫描 1.88s，而 1 万个 id 的
+    # 「IN (SELECT value FROM json_each(?))」5 分钟没跑完、按 400 一段切开的
+    # IN(?,...) 也要 10.5s（1.04M 行）。因此大范围直接走全量，再由调用方按
+    # product_id 取用；结果集合是超集，语义不变。
+    FULL_SCAN_THRESHOLD = 800
+
     @staticmethod
     def assessment_context(product_ids=None):
         shop_id = get_shop_id()
         # 单个 JSON 参数避免 SQLite 变量上限；None 保留原全量入口，[] 明确为空。
+        if product_ids is not None and len(product_ids) > LifecycleRepo.FULL_SCAN_THRESHOLD:
+            product_ids = None
         scope = ' AND product_id IN (SELECT value FROM json_each(?))' if product_ids is not None else ''
         params = (json.dumps([str(pid) for pid in product_ids]),) if product_ids is not None else ()
         monthly_scope = scope.replace('AND product_id', 'AND m.product_id')
         profile_scope = (' WHERE 1=1' + scope) if scope else ''
         with get_db() as connection:
+            # 不要在这里 ORDER BY product_id, date：库里没有 (shop_id, product_id, date)
+            # 这个顺序的索引，SQLite 只能对 111 万行做临时表排序 —— 2026-11-15
+            # 实测同一条查询「带排序 7.81s / 不带 1.88s」，占满整页 11s 的 6s。
+            # 改为取回后按商品分组、再按日期排各商品的小数组（总代价 <1s）。
+            # ipv/buyers 两列在生命周期评估里没被用到，一并去掉。
             daily = connection.execute(
-                f'''SELECT product_id, date, payment_amount, ipv, buyers, payment_conversion, ad_spend
-                   FROM daily_data WHERE shop_id = ?{scope} ORDER BY product_id, date''', (shop_id, *params)
+                f'''SELECT product_id, date, payment_amount, payment_conversion, ad_spend
+                   FROM daily_data WHERE shop_id = ?{scope}''', (shop_id, *params)
             ).fetchall()
             monthly = connection.execute(
                 f'''SELECT m.product_id, m.month, m.payment_amount,
@@ -54,6 +68,8 @@ class LifecycleRepo:
         for row in daily:
             item = dict(row)
             context['daily'].setdefault(item.pop('product_id'), []).append(item)
+        for rows in context['daily'].values():
+            rows.sort(key=lambda item: item['date'])
         for row in monthly:
             item = dict(row)
             context['monthly'].setdefault(item.pop('product_id'), []).append(item)

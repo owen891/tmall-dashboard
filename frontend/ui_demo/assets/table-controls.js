@@ -527,6 +527,19 @@
 
   function updateStickyPagination(table, state) {
     if (!state.host) return;
+    // 原生 dialog 是 fixed 子元素的包含块：在弹窗里做 fixed 底栏，
+    // 分页会按 dialog 坐标系计算，看起来就跑到弹窗外右下角。
+    // 弹窗正文自身滚动，这里直接退回常规文档流，并清掉此前留下的浮动样式。
+    if (table.closest('dialog')) {
+      const modalControls = findAssociatedControls(table, state.host);
+      if (modalControls) {
+        modalControls.classList.remove('is-table-sticky-footer');
+        modalControls.style.removeProperty('left');
+        modalControls.style.removeProperty('width');
+        modalControls.style.removeProperty('bottom');
+      }
+      return;
+    }
     const controls = findAssociatedControls(table, state.host);
     const hostBox = state.host.getBoundingClientRect();
     const viewport = getStickyViewport(table);
@@ -683,7 +696,10 @@
   }
 
   function isManagedTable(table) {
-    return table instanceof HTMLTableElement && (table.classList.contains('ui-data-table') || table.dataset.tableControls === 'true');
+    if (!(table instanceof HTMLTableElement)) return false;
+    // 显式退出：嵌入式明细表已经有自己的滚动/空态，不需要再套一层分页工具条。
+    if (table.dataset.tableControls === 'false') return false;
+    return table.classList.contains('ui-data-table') || table.dataset.tableControls === 'true';
   }
 
   function managedTablesWithin(node) {

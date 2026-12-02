@@ -133,11 +133,19 @@ dialog { overscroll-behavior: contain; }
 .toolbox-dialog__header { z-index: 2; display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border-default); background: var(--surface-base); }
 .toolbox-dialog__header h2 { margin: 0; font-size: var(--font-size-section); line-height: var(--line-height-section); }
 .toolbox-dialog__body { display: grid; min-width: 0; min-height: 0; max-height: calc(100dvh - 112px); gap: var(--space-3); padding: var(--space-4); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
-.toolbox-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1); padding: var(--space-1); border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-muted); }
+.toolbox-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1); padding: var(--space-1); border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-muted); }
 .toolbox-tool { display: grid; gap: var(--space-1); padding: var(--space-2) var(--space-3); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); text-align: left; }
 .toolbox-tool[aria-pressed="true"] { border-color: var(--brand); background: var(--brand-tint); }
 .toolbox-tool strong { font-size: var(--font-size-secondary); }
 .toolbox-tool span { color: var(--text-secondary); font-size: var(--font-size-meta); }
+
+@media (max-width: 720px) { .toolbox-tools { grid-template-columns: minmax(0, 1fr); } }
+.toolbox-helper-form { display: grid; gap: var(--space-3); }
+.toolbox-helper-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.toolbox-helper-form .filter-group { display: grid; gap: var(--space-3); }
+.toolbox-panel--helper .ui-data-table { min-width: 0; }
+.toolbox-panel--helper .ui-data-table th,
+.toolbox-panel--helper .ui-data-table td { white-space: normal; overflow-wrap: anywhere; }
 .toolbox-dialog .ui-panel,
 .toolbox-dialog .ui-panel,
 .toolbox-dialog .ui-table-wrap,

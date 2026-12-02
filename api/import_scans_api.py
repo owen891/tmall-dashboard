@@ -1,6 +1,11 @@
+import json
+import os
+from pathlib import Path
+
 from flask import Blueprint, request
 
 from api.api_response import failure, json_object, success
+from services.download_helper_preset_service import DownloadHelperPresetService
 from services.import_scan_service import (
     ImportScanConflictError,
     ImportScanService,
@@ -60,6 +65,68 @@ def list_scan_jobs():
         evidence=[{'source': 'import_scan_jobs'}],
     )
 
+
+@import_scans_bp.route('/api/integrations/download-helper', methods=['GET'])
+def download_helper_info():
+    denied = _require('view')
+    if denied is not None:
+        return denied
+    configured = str(os.environ.get('TMALL_DOWNLOAD_HELPER_PATH') or '').strip()
+    if configured:
+        extension = Path(configured).expanduser().resolve()
+    else:
+        extension = Path(__file__).resolve().parents[1] / 'integrations' / 'taobao-data-download-helper' / 'extension'
+    manifest_path = extension / 'manifest.json'
+    version = None
+    if manifest_path.is_file():
+        try:
+            version = json.loads(manifest_path.read_text(encoding='utf-8')).get('version')
+        except (OSError, ValueError):
+            version = None
+    return success(
+        {
+            'name': '淘宝商家数据下载助手',
+            'version': version,
+            'extension_path': str(extension),
+            'exists': manifest_path.is_file(),
+            'install_steps': [
+                '在 Chrome/Edge 打开扩展管理页并开启开发者模式',
+                '选择“加载已解压的扩展程序”',
+                '选择上面显示的 extension 目录',
+                '回到仪表盘点击“检测目录”并接入',
+            ],
+        },
+        evidence=[{'source': 'download_helper_integration', 'exists': manifest_path.is_file()}],
+    )
+
+@import_scans_bp.route('/api/import-scans/presets/download-helper', methods=['GET'])
+def discover_download_helper():
+    denied = _require('view')
+    if denied is not None:
+        return denied
+    try:
+        return success(
+            DownloadHelperPresetService.discover(request.args.get('root_path')),
+            evidence=[{'source': 'download_helper_preset_discovery'}],
+        )
+    except ImportScanValidationError as error:
+        return _error(error)
+
+
+@import_scans_bp.route('/api/import-scans/presets/download-helper', methods=['POST'])
+def apply_download_helper():
+    denied = _require('manage')
+    if denied is not None:
+        return denied
+    try:
+        payload, operator, reason = _audit_payload(_payload(), '接入淘宝数据下载助手')
+        payload['shop_id'] = current_request_shop_id()
+        return success(
+            DownloadHelperPresetService.apply(payload, operator=operator, reason=reason),
+            status=201,
+        )
+    except ImportScanValidationError as error:
+        return _error(error)
 
 @import_scans_bp.route('/api/import-scans', methods=['POST'])
 def create_scan_job():

@@ -169,6 +169,7 @@
       label: '商品',
       items: [
         ['products', '商品运营', 'package', 'products'],
+        ['new-product-analysis', '新品分析', 'sparkles', 'new-product-analysis'],
         ['core-tracking', '核心款追踪', 'target', 'core-tracking'],
         ['lifecycle', '生命周期', 'refresh-cw', 'lifecycle'],
       ],
@@ -203,6 +204,7 @@
   const nav = navGroups.flatMap((group) => group.items);
   const meta = {
     products: ['商品运营', '商品经营表现与选款效率'],
+    'new-product-analysis': ['新品分析', '最近 30 天上架商品的潜力判断、分层与推广标准'],
     'core-tracking': ['核心款追踪', '核心款逐日流量、转化、利润与推广效率追踪'],
     'flow-source': ['流量来源', '生意参谋第一次访问来源，渠道结构与转化分析'],
     'rival-analysis': ['竞店竞品', '竞店核心指标对比与竞品商品分析'],
@@ -504,13 +506,36 @@
       <div class="toolbox-dialog__header"><div><h2 id="toolboxTitle">数据工具箱</h2><span class="panel__hint">数据导入与自动任务</span><span class="panel__hint" data-flow-impact>\u5f71\u54cd\u8303\u56f4\uff1a\u4ec5\u5f53\u524d\u5bfc\u5165\u6279\u6b21\u53ca\u5176\u5bfc\u5165\u8bb0\u5f55</span></div><button class="ui-button ui-button--ghost" type="button" data-close-toolbox aria-label="关闭"><i data-lucide="x"></i></button></div>
       <div class="toolbox-dialog__body">
         <div class="toolbox-tools" role="tablist" aria-label="选择工具">
-          <button class="toolbox-tool" id="toolbox-tab-import" role="tab" type="button" aria-selected="true" aria-pressed="true" aria-controls="toolbox-panel-import" data-tool="import"><strong>经营数据导入</strong><span>使用现有导入服务处理 Excel 工作簿</span></button>
-          <button class="toolbox-tool" id="toolbox-tab-scan" role="tab" type="button" aria-selected="false" aria-pressed="false" aria-controls="toolbox-panel-scan" data-tool="scan"><strong>文件夹扫描任务</strong><span>扫描指定文件夹并自动导入新报表</span></button>
+          <button class="toolbox-tool" id="toolbox-tab-helper" role="tab" type="button" aria-selected="false" aria-pressed="false" aria-controls="toolbox-panel-helper" data-tool="helper"><strong>下载助手</strong><span>接入扩展，自动收报表</span></button>
+          <button class="toolbox-tool" id="toolbox-tab-import" role="tab" type="button" aria-selected="true" aria-pressed="true" aria-controls="toolbox-panel-import" data-tool="import"><strong>手动导表</strong><span>上传表格，预览后入库</span></button>
+          <button class="toolbox-tool" id="toolbox-tab-scan" role="tab" type="button" aria-selected="false" aria-pressed="false" aria-controls="toolbox-panel-scan" data-tool="scan"><strong>文件夹扫描</strong><span>定时扫描本机文件夹</span></button>
         </div>
+        <section class="ui-panel toolbox-panel--helper" id="toolbox-panel-helper" role="tabpanel" aria-labelledby="toolbox-tab-helper" data-tool-panel="helper" hidden>
+          <div class="panel__header"><div><h3 class="panel__title">接入淘宝数据下载助手</h3><p class="panel__hint">检测扩展输出的六类报表目录，为每个目录创建或更新本地扫描任务。</p></div><span class="ui-badge ui-badge--info" data-scan-helper-badge>未检测</span></div>
+          <form data-scan-helper-form class="toolbox-helper-form">
+            <ol class="scan-helper-guide">
+              <li><strong>装扩展</strong>：Chrome/Edge 打开 <code>chrome://extensions</code>，开启“开发者模式”→“加载已解压的扩展程序”，选择下面的扩展目录；升级后点该卡片的“重新加载”。</li>
+              <li><strong>先导出一次</strong>：登录淘宝卖家中心、生意参谋、阿里妈妈，打开扩展，在第 2 节勾选“输出到天猫数据仪表盘”（根目录保持 <code>tmall_data</code>），手动下载至少一类报表。</li>
+              <li><strong>检测目录</strong>：确认下面的“下载助手根目录”与扩展根目录一致，点“检测目录”；六类报表都显示“可扫描”才继续。</li>
+              <li><strong>创建任务</strong>：保持默认 cron（每 10 分钟），点“创建/更新任务”。之后扩展新下载的文件会被自动导入，可在“数据中心”查看批次、质量并撤销。</li>
+            </ol>
+            <div class="scan-helper-meta"><span class="panel__hint" data-scan-helper-path>扩展目录：读取中…</span><button class="ui-button" type="button" data-scan-helper-copy>复制扩展目录</button></div>
+            <p class="panel__hint">说明：仪表盘只读取本机文件夹，不登录平台、不上传报表；同一文件按内容哈希去重，不会重复导入。扩展只点击官方页面的导出按钮，登录与验证码由你本人在浏览器里完成。</p>
+            <div class="filter-group">
+              <label>下载助手根目录<input class="input" name="root_path" value="~/Downloads/tmall_data" required autocomplete="off"><span class="panel__hint">默认读取浏览器下载目录下的 tmall_data；桌面版可使用文件夹选择器。</span></label>
+              <label>扫描计划（cron）<input class="input" name="cron_expr" value="*/10 * * * *" required autocomplete="off"><span class="panel__hint">默认每 10 分钟扫描一次；下载助手负责产出文件，仪表盘只读取本地目录。</span></label>
+            </div>
+            <label class="toolbox-scan-enabled"><input type="checkbox" name="enabled" checked> 启用任务</label>
+            <div data-scan-helper-preview><p class="panel__hint">点击“检测目录”查看六类报表目录。</p></div>
+            <p class="panel__hint" data-scan-helper-status role="status" aria-live="polite"></p>
+            <div class="toolbox-helper-actions"><button class="ui-button" type="button" data-scan-helper-detect><i data-lucide="scan-search"></i>检测目录</button><button class="ui-button ui-button--primary" type="submit"><i data-lucide="database"></i>创建/更新任务</button></div>
+          </form>
+        </section>
         <section class="ui-panel" id="toolbox-panel-import" role="tabpanel" aria-labelledby="toolbox-tab-import" data-tool-panel="import"><div class="panel__header"><div><h3 class="panel__title">导入经营数据</h3><p class="panel__hint">先预览文件、确认字段映射和质量，再写入数据库</p></div><span class="ui-badge ui-badge--info">表格</span></div><label class="upload-zone" for="demoImportFile"><span><i data-lucide="file-up"></i><strong data-import-file-name>选择表格文件</strong><span>支持 .xlsx / .xls / .csv / .zip；可多选，文件选择器内可按 Ctrl+A 全选</span></span></label><input class="sr-only" id="demoImportFile" data-import-file type="file" accept=".xlsx,.xls,.csv,.zip" multiple><div class="ui-filter-toolbar toolbox-import-actions"><button class="ui-button ui-button--primary" type="button" data-import-preview><i data-lucide="scan-search"></i>预览并校验</button><button class="ui-button ui-button--primary" type="button" data-import-confirm disabled><i data-lucide="database"></i>确认导入</button></div><div class="import-progress" aria-hidden="true"><span data-import-progress></span></div><div class="import-result" data-import-result role="status" aria-live="polite">等待选择文件</div><section class="import-preview-panel" data-import-preview-panel hidden><div class="import-preview-panel__summary"><div class="toolbox-import-tabs" data-import-preview-tabs role="tablist" aria-label="预览文件"></div><p class="panel__hint" data-import-quality>选择文件后查看质量摘要</p><p class="panel__hint" data-import-quality-detail>未发现异常行</p></div><div data-import-fields></div></section></section>
         <section class="ui-panel" id="toolbox-panel-scan" role="tabpanel" aria-labelledby="toolbox-tab-scan" data-tool-panel="scan" hidden><div class="panel__header"><div><h3 class="panel__title">文件夹扫描任务</h3><p class="panel__hint">定期检查指定文件夹，新文件会复用导入校验和批次审计</p></div><button class="ui-button ui-button--ghost" type="button" data-refresh-scans aria-label="刷新扫描任务"><i data-lucide="refresh-cw"></i>刷新</button></div><div class="modal-form__body toolbox-scan-form"><label>任务名称<input class="input" name="scan_name" data-scan-name placeholder="例如：每日经营数据扫描" autocomplete="off"></label><label>扫描文件夹<span class="toolbox-scan-folder"><input class="input" name="scan_folder" data-scan-folder placeholder="请选择或输入本机文件夹绝对路径" autocomplete="off"><button class="ui-button" type="button" data-select-scan-folder hidden><i data-lucide="folder-open"></i>选择文件夹</button></span></label><div class="filter-group"><label>文件匹配规则<input class="input" name="scan_pattern" data-scan-pattern value="*.xlsx;*.xls;*.csv;*.zip" autocomplete="off"></label><label>报表来源<select class="select" name="scan_source" data-scan-source><option value="auto">自动识别</option><option value="product_day">商品日度</option><option value="dmp_product_day">DMP 商品日度</option><option value="store_day">店铺日度</option><option value="refund_day">退款日度</option><option value="customer_day">客户日度</option><option value="product_week">商品周度</option><option value="product_month">商品月度</option><option value="promotion_channel_day">推广渠道日度</option><option value="promotion_campaign_day">推广计划日度</option><option value="promotion_unit_day">推广单元日度</option><option value="promotion_product_day">推广商品日度</option></select></label></div><div class="filter-group"><label>扫描频率<select class="select" name="scan_frequency" data-scan-frequency><option value="daily">每天</option><option value="weekly">每周一</option><option value="monthly">每月 1 日</option></select></label><label>扫描时间<input class="input" name="scan_time" data-scan-time type="time" value="08:00" autocomplete="off"></label></div><label class="toolbox-scan-enabled"><input type="checkbox" name="scan_enabled" data-scan-enabled checked> 创建后立即启用</label><button class="ui-button ui-button--primary" type="button" data-add-scan><i data-lucide="folder-plus"></i>添加扫描任务</button><div class="import-result" data-scan-result role="status" aria-live="polite">等待创建任务</div></div><div class="toolbox-scan-table" data-scan-list></div></section>
       </div>
     </dialog>`);
+
 
   // Dynamic file input retains semantic attributes.
   [['[data-import-file]', 'name', 'import_files'], ['[data-import-file]', 'autocomplete', 'off']].forEach(([selector, attribute, value]) => {
@@ -833,19 +858,67 @@
     const target = !returnTargetInClosedSidebar && isVisible(toolboxReturnFocus) ? toolboxReturnFocus : (isVisible(mobileNav) ? mobileNav : header.querySelector('[data-demo-refresh]'));
     if (target && typeof target.focus === 'function') target.focus();
   };
+  const activateTool = (tool) => {
+    const button = document.querySelector(`[data-tool="${tool}"]`);
+    if (!button) return;
+    document.querySelectorAll('[data-tool]').forEach((item) => {
+      item.setAttribute('aria-pressed', String(item === button));
+      item.setAttribute('aria-selected', String(item === button));
+    });
+    document.querySelectorAll('[data-tool-panel]').forEach((panel) => { panel.hidden = panel.dataset.toolPanel !== tool; });
+    if (tool === 'scan' && Date.now() - scanJobsLoadedAt > 60000) loadScanJobs().catch(() => {});
+    if (tool === 'helper') {
+      loadScanHelperInfo();
+      if (!scanHelperDiscovered) { scanHelperDiscovered = true; discoverScanHelper(); }
+    }
+  };
   const closeToolbox = () => {
     if (toolbox?.open) toolbox.close();
   };
-  const openToolbox = (triggerButton) => {
+  let scanJobCountCache = null;
+  let scanHelperDiscovered = false;
+  let toolboxOpening = false;
+  let scanJobsLoadedAt = 0;
+  const readScanJobCount = async () => {
+    if (scanJobCountCache !== null) return scanJobCountCache;
+    try {
+      const payload = await requestDomainApi('/api/import-scans');
+      scanJobCountCache = Array.isArray(payload?.data) ? payload.data.length : 0;
+    } catch (error) {
+      return null;
+    }
+    return scanJobCountCache;
+  };
+  // 探测任务数只是用来选默认 tab，不能让开窗动作等接口；800ms 拿不到就按“日常”处理。
+  const readScanJobCountSoon = () => Promise.race([
+    readScanJobCount(),
+    new Promise((resolve) => { window.setTimeout(() => resolve(null), 800); }),
+  ]);
+  const openToolbox = async (triggerButton, initialTool = null) => {
+    // showModal() 对已打开的 dialog 会抛 InvalidStateError；await 期间也可能被连点。
+    if (toolbox?.open || toolboxOpening) return;
+    toolboxOpening = true;
     toolboxReturnFocus = triggerButton || document.activeElement;
     // 用 setSidebarState(false) 而不是手改 class：它同时会收起遮罩、撤掉外壳 inert。
     // 原先只 remove('is-open')，从移动端抽屉点「导入数据」后遮罩会留在页面上
     // （铺满视口且拦截指针事件），整页点不动。
     setSidebarState(false);
     mobileNav.setAttribute('aria-expanded', 'false');
-    toolbox.showModal();
-    document.body.classList.add('demo-scroll-lock');
-    window.setTimeout(() => (getToolboxFocusables()[0] || toolbox).focus(), 0);
+    try {
+      // 首次接入（还没有任何扫描任务）直接落到“下载助手”，日常用户落到“手动导表”；
+      // 显式入口（设置页按钮）传入 initialTool 时以显式值为准。
+      let tool = initialTool;
+      if (!tool) {
+        const jobCount = await readScanJobCountSoon();
+        tool = jobCount === 0 ? 'helper' : 'import';
+      }
+      toolbox.showModal();
+      activateTool(tool);
+      document.body.classList.add('demo-scroll-lock');
+      window.setTimeout(() => (getToolboxFocusables()[0] || toolbox).focus(), 0);
+    } finally {
+      toolboxOpening = false;
+    }
   };
   toolbox.addEventListener('close', () => {
     document.body.classList.remove('demo-scroll-lock');
@@ -882,14 +955,10 @@
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && toolbox.open) closeToolbox();
   });
-  toolboxTriggers.forEach((trigger) => trigger.addEventListener('click', () => openToolbox(trigger)));
+  toolboxTriggers.forEach((trigger) => trigger.addEventListener('click', () => openToolbox(trigger, trigger.dataset.openToolbox || null)));
   document.querySelector('[data-close-toolbox]').addEventListener('click', closeToolbox);
   toolbox.addEventListener('click', (event) => { if (event.target === toolbox) closeToolbox(); });
-  document.querySelectorAll('[data-tool]').forEach((button) => button.addEventListener('click', () => {
-    document.querySelectorAll('[data-tool]').forEach((item) => item.setAttribute('aria-pressed', String(item === button)));
-    document.querySelectorAll('[data-tool]').forEach((item) => item.setAttribute('aria-selected', String(item === button)));
-    document.querySelectorAll('[data-tool-panel]').forEach((panel) => { panel.hidden = panel.dataset.toolPanel !== button.dataset.tool; });
-  }));
+  document.querySelectorAll('[data-tool]').forEach((button) => button.addEventListener('click', () => activateTool(button.dataset.tool)));
   const importFile = document.querySelector('[data-import-file]');
   const importPreviewButton = document.querySelector('[data-import-preview]');
   const importConfirmButton = document.querySelector('[data-import-confirm]');
@@ -1120,6 +1189,111 @@
     }
   });
   }
+  /* ---- 下载助手接入：作为「数据工具箱」的第一个 tab ---- */
+  const scanHelperBadge = document.querySelector('[data-scan-helper-badge]');
+  const scanHelperForm = document.querySelector('[data-scan-helper-form]');
+  const scanHelperPreview = document.querySelector('[data-scan-helper-preview]');
+  const scanHelperStatus = document.querySelector('[data-scan-helper-status]');
+  const scanHelperPath = document.querySelector('[data-scan-helper-path]');
+  let scanHelperInfo = null;
+  let scanHelperBusy = false;
+  const scanHelperSourceLabels = { auto: '自动识别', product_day: '商品日度', dmp_product_day: 'DMP 商品日度', store_day: '店铺日度', refund_day: '退款日度', customer_day: '客户日度', product_week: '商品周度', product_month: '商品月度', promotion_channel_day: '推广渠道日度', promotion_campaign_day: '推广计划日度', promotion_unit_day: '推广单元日度', promotion_product_day: '推广商品日度' };
+  const setScanHelperStatus = (message) => { if (scanHelperStatus) scanHelperStatus.textContent = message || ''; };
+  const renderScanHelperReports = (reports) => {
+    if (!scanHelperPreview || !window.TmallUI?.table) return;
+    scanHelperPreview.replaceChildren(window.TmallUI.table({
+      columns: [
+        { key: 'label', label: '报表' },
+        { key: 'source', label: '来源', render: (_value, report) => scanHelperSourceLabels[report.source_type] || report.source_type || '--' },
+        { key: 'status', label: '目录状态', render: (_value, report) => {
+          if (!report.exists) return '未发现';
+          if (!report.allowed) return `不可扫描：${report.error?.message || '目录不在允许范围'}`;
+          return '可扫描';
+        } },
+        { key: 'folder', label: '目录', render: (_value, report) => report.folder_path || '--' },
+      ],
+      rows: reports || [],
+      emptyMessage: '暂无目录',
+    }));
+    window.lucide?.createIcons();
+  };
+  async function loadScanHelperInfo() {
+    if (scanHelperPath && !scanHelperInfo) scanHelperPath.textContent = '扩展目录：读取中…';
+    try {
+      const payload = await requestDomainApi('/api/integrations/download-helper');
+      scanHelperInfo = payload?.data || null;
+      if (!scanHelperPath) return;
+      if (scanHelperInfo?.exists) {
+        const version = scanHelperInfo.version ? `（v${scanHelperInfo.version}）` : '';
+        scanHelperPath.textContent = `扩展目录：${scanHelperInfo.extension_path}${version}`;
+      } else {
+        scanHelperPath.textContent = '扩展目录：未找到，请确认发布包包含 integrations/taobao-data-download-helper/extension';
+      }
+    } catch (error) {
+      if (scanHelperPath) scanHelperPath.textContent = '扩展目录：读取失败';
+    }
+  }
+  async function copyScanHelperPath() {
+    if (!scanHelperInfo) await loadScanHelperInfo();
+    const text = scanHelperInfo?.extension_path;
+    if (!text) { setScanHelperStatus('扩展目录尚未读取，请稍后重试或点“检测目录”'); return; }
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (error) {
+      const area = document.createElement('textarea');
+      area.value = text;
+      document.body.appendChild(area);
+      area.select();
+      const copied = document.execCommand('copy');
+      area.remove();
+      if (!copied) throw error;
+    }
+    setScanHelperStatus('扩展目录已复制');
+  }
+  async function discoverScanHelper() {
+    if (!scanHelperForm) return;
+    const root = scanHelperForm.elements.root_path.value.trim();
+    setScanHelperStatus('正在检测下载助手目录…');
+    try {
+      const payload = await requestDomainApi(`/api/import-scans/presets/download-helper?root_path=${encodeURIComponent(root)}`);
+      const data = payload?.data || {};
+      renderScanHelperReports(data.reports || []);
+      const missing = Array.isArray(data.missing) ? data.missing.length : 0;
+      if (scanHelperBadge) scanHelperBadge.textContent = `${data.available_count || 0}/${(data.reports || []).length || 6} 可扫描`;
+      setScanHelperStatus(`检测到 ${data.available_count || 0} 个可扫描目录${missing ? `，缺少 ${missing} 个` : ''}。`);
+    } catch (error) { setScanHelperStatus(scanErrorMessage(error)); }
+  }
+  async function applyScanHelper() {
+    if (!scanHelperForm || scanHelperBusy) return;
+    scanHelperBusy = true;
+    setScanHelperStatus('正在创建或更新扫描任务…');
+    try {
+      const payload = await requestDomainApi('/api/import-scans/presets/download-helper', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          root_path: scanHelperForm.elements.root_path.value.trim(),
+          cron_expr: scanHelperForm.elements.cron_expr.value.trim() || '*/10 * * * *',
+          enabled: scanHelperForm.elements.enabled.checked,
+        }),
+      });
+      const data = payload?.data || {};
+      activateTool('scan');
+      showToast(`下载助手已接入：新建 ${data.created || 0}，更新 ${data.updated || 0}，跳过 ${data.skipped || 0}`);
+      window.dispatchEvent(new CustomEvent('scan-helper:applied', { detail: data }));
+      loadScanJobs().catch(() => {});
+    } catch (error) { setScanHelperStatus(scanErrorMessage(error)); }
+    finally { scanHelperBusy = false; }
+  }
+  function openScanHelper(trigger) {
+    if (!scanHelperForm) return;
+    setScanHelperStatus('');
+    openToolbox(trigger || document.activeElement, 'helper');
+  }
+  document.querySelectorAll('[data-scan-helper]').forEach((button) => button.addEventListener('click', () => openScanHelper(button)));
+  document.querySelector('[data-scan-helper-detect]')?.addEventListener('click', () => discoverScanHelper());
+  document.querySelector('[data-scan-helper-copy]')?.addEventListener('click', () => copyScanHelperPath().catch((error) => setScanHelperStatus(error.message)));
+  scanHelperForm?.addEventListener('submit', (event) => { event.preventDefault(); applyScanHelper(); });
   const scanResult = document.querySelector('[data-scan-result]');
   const scanFolder = document.querySelector('[data-scan-folder]');
   const selectScanFolderButton = document.querySelector('[data-select-scan-folder]');
@@ -1172,6 +1346,8 @@
     }));
     const payload = await requestDomainApi('/api/import-scans');
     const rows = payload.data || [];
+    scanJobCountCache = rows.length;
+    scanJobsLoadedAt = Date.now();
     const columns = [
       { key: 'task_name', label: '任务与文件夹', render: (_value, job) => {
         const name = document.createElement('strong');
